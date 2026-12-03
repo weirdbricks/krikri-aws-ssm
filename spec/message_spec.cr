@@ -202,3 +202,39 @@ describe KrikriAwsSsm::Message do
     assert_raises(KrikriAwsSsm::ProtocolError) { KrikriAwsSsm::Message.decode(frame) }
   end
 end
+
+describe "KrikriAwsSsm outbound frame golden bytes" do
+  # Captured from the encoder before the allocation trimming, so any later
+  # change that alters a single wire byte fails here.
+  PAYLOAD     = "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d14".hexbytes
+  ACK_JSON    = %q({"AcknowledgedMessageType":"output_stream_data","AcknowledgedMessageId":"00112233-4455-6677-8899-aabbccddeeff","AcknowledgedMessageSequenceNumber":7,"IsSequentialMessage":true})
+  INPUT_FRAME = "00000074696e7075745f73747265616d5f646174612020202020202020202020202020200000000100000000499602d2000000000000000900000000000000008899aabbccddeeff00112233445566770873681bd0f82f74733bd4b4639467130c6ff71a09281210ed60c3dc95d6aa900000000100000028030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d14".hexbytes
+  ACK_FRAME   = "0000007461636b6e6f776c656467652020202020202020202020202020202020202020200000000100000000499602d2000000000000000000000000000000038899aabbccddeeff001122334455667762d57ca2dfb7aa0eee6a8e12491c3e9feffd166f2b0f36b96eba41866669e85400000000000000b07b2241636b6e6f776c65646765644d65737361676554797065223a226f75747075745f73747265616d5f64617461222c2241636b6e6f776c65646765644d6573736167654964223a2230303131323233332d343435352d363637372d383839392d616162626363646465656666222c2241636b6e6f776c65646765644d65737361676553657175656e63654e756d626572223a372c22497353657175656e7469616c4d657373616765223a747275657d".hexbytes
+
+  it "encodes an input_stream_data frame to the pinned bytes" do
+    frame = KrikriAwsSsm::Message.new(
+      message_type: KrikriAwsSsm::MessageType::INPUT_STREAM_DATA, payload: PAYLOAD,
+      payload_type: 1_u32, sequence_number: 9_i64, message_id: MessageSpecData::ID,
+      created_date: 1234567890_u64).encode
+    assert_equal INPUT_FRAME, frame
+  end
+
+  it "builds the acknowledgement JSON and frame to the pinned bytes" do
+    json = KrikriAwsSsm::AcknowledgeContent.new(
+      "output_stream_data", MessageSpecData::ID.to_s, 7_i64).to_json
+    assert_equal ACK_JSON, json
+    frame = KrikriAwsSsm::Message.new(
+      message_type: KrikriAwsSsm::MessageType::ACKNOWLEDGE, payload: json.to_slice,
+      flags: KrikriAwsSsm::Flags::ACK, message_id: MessageSpecData::ID,
+      created_date: 1234567890_u64).encode
+    assert_equal ACK_FRAME, frame
+  end
+
+  it "builds the acknowledgement payload identically to AcknowledgeContent" do
+    [{"output_stream_data", 7_i64}, {"a\"b\\c\n", -3_i64}, {"", Int64::MAX}].each do |type, seq|
+      expected = KrikriAwsSsm::AcknowledgeContent.new(type, MessageSpecData::ID.to_s, seq).to_json
+      actual = KrikriAwsSsm::Message.acknowledge_payload(type, MessageSpecData::ID, seq)
+      assert_equal expected.to_slice, actual
+    end
+  end
+end

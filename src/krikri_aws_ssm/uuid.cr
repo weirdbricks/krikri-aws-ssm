@@ -17,6 +17,13 @@ module KrikriAwsSsm
       wire
     end
 
+    # `encode` into an existing 16-byte slice, without the temporary buffer.
+    def encode_to(uuid : UUID, dst : Bytes) : Nil
+      rfc = uuid.bytes
+      dst[0, 8].copy_from(rfc.to_unsafe + 8, 8)
+      dst[8, 8].copy_from(rfc.to_unsafe, 8)
+    end
+
     # 16 wire bytes back to a UUID.
     def decode(bytes : Bytes) : UUID
       raise ProtocolError.new("UUID needs 16 bytes, got #{bytes.size}") unless bytes.size == 16

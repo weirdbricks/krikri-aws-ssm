@@ -929,11 +929,11 @@ module KrikriAwsSsm
     end
 
     private def acknowledge(message : Message, generation : Int32) : Nil
-      content = AcknowledgeContent.new(
-        message.message_type, message.message_id.to_s, message.sequence_number)
+      payload = Message.acknowledge_payload(
+        message.message_type, message.message_id, message.sequence_number)
       frame = Message.new(
         message_type: MessageType::ACKNOWLEDGE,
-        payload: content.to_json.to_slice,
+        payload: payload,
         flags: Flags::ACK,
       ).encode
       send_raw(frame, generation)

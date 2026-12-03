@@ -2,10 +2,9 @@
 
 ## Unreleased
 
-- Every writer blocked on the send window wakes when room frees or the session
-  closes, instead of one per acknowledgement with the rest waiting up to 100ms
-  (16 blocked writers: worst wake 95ms -> 0.03ms). `Reliability#stats` sorts
-  its RTT samples outside the lock.
+- Outbound frames write the payload digest and message id in place, and the
+  acknowledgement JSON is built directly: an ack frame drops from ~1,600 B to
+  ~1,000 B allocated. Wire bytes are unchanged (golden-byte specs).
 - The websocket reader decodes frames with the new `Message.decode_owned`,
   whose payload is a slice of the frame instead of a copy; known message types,
   the digest and the message id no longer allocate either. A 1 KiB output frame

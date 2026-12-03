@@ -79,12 +79,28 @@ module KrikriAwsSsm
       write_u64(bytes, 40, @created_date)
       write_u64(bytes, 48, @sequence_number.to_u64!)
       write_u64(bytes, 56, @flags)
-      UUIDCodec.encode(@message_id).copy_to(bytes[64, 16])
-      payload_digest.copy_to(bytes[80, 32])
+      UUIDCodec.encode_to(@message_id, bytes[64, 16])
+      write_digest(bytes[80, 32])
       write_u32(bytes, 112, @payload_type)
       write_u32(bytes, 116, @payload.size.to_u32)
       @payload.copy_to(bytes[TOTAL_HEADER_LENGTH, @payload.size]) unless @payload.empty?
       bytes
+    end
+
+    # The acknowledgement body for a received frame, byte-identical to
+    # `AcknowledgeContent#to_json` without the JSON::Builder and the
+    # intermediate id string.
+    def self.acknowledge_payload(message_type : String, message_id : UUID, sequence_number : Int64) : Bytes
+      json = String.build(192) do |io|
+        io << %({"AcknowledgedMessageType":)
+        message_type.to_json(io)
+        io << %(,"AcknowledgedMessageId":")
+        message_id.to_s(io)
+        io << %(","AcknowledgedMessageSequenceNumber":)
+        sequence_number.to_s(io)
+        io << %(,"IsSequentialMessage":true})
+      end
+      json.to_slice
     end
 
     # Decode one frame and verify its payload digest. Raises `ProtocolError`
@@ -144,6 +160,11 @@ module KrikriAwsSsm
       actual = Digest::SHA256.digest(payload)
       return if actual == digest
       raise DigestMismatch.new(message_type, digest, actual)
+    end
+
+    # Same SHA-256 as `payload_digest`, written straight into the header.
+    private def write_digest(dst : Bytes) : Nil
+      Digest::SHA256.new.tap(&.update(@payload)).final(dst)
     end
 
     private def write_message_type(bytes : Bytes) : Nil
