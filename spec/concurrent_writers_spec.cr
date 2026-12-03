@@ -4,16 +4,22 @@ describe KrikriAwsSsm::Reliability do
   it "wakes every blocked room waiter on one notification" do
     reliability = KrikriAwsSsm::Reliability.new
     reliability.track(reliability.allocate, Bytes.new(8))
-    woke = Channel(Time::Span).new(8)
+    woke_at = Channel(Time::Instant).new(8)
+    8.times { spawn { reliability.await_room; woke_at.send(Time.instant) } }
+    # Ack only once every waiter is registered, so a late-scheduled fiber
+    # cannot miss the broadcast and fall back to the 100ms timeout.
+    deadline = Time.instant + 2.seconds
+    until reliability.@waiter_mutex.synchronize { reliability.@waiters.size } == 8
+      flunk "waiters did not register" if Time.instant > deadline
+      Fiber.yield
+    end
     started = Time.instant
-    8.times { spawn { reliability.await_room; woke.send(Time.instant - started) } }
-    sleep 10.milliseconds
     reliability.acknowledge(0_i64)
     latencies = Array(Time::Span).new
     8.times do
       select
-      when span = woke.receive
-        latencies << span
+      when at = woke_at.receive
+        latencies << at - started
       when timeout(2.seconds)
         flunk "waiter did not wake"
       end
