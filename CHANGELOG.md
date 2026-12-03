@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The websocket reader decodes frames with the new `Message.decode_owned`,
+  whose payload is a slice of the frame instead of a copy; known message types,
+  the digest and the message id no longer allocate either. A 1 KiB output frame
+  allocates 240 B instead of 1,744 B. Unread output and buffered out-of-order
+  frames now count their retained 120-byte header against
+  `Settings#output_buffer_limit`. `Message.decode` still copies.
+- In-order inbound frames are delivered without allocating a one-element array
+  (`InboundSequencer::Acceptance#each`; `#items` still works).
 - `Session#write`/`write_raw` stream chunks through the new
   `Chunker.each_chunk` instead of building an array of every slice first, and
   the lone-LF check no longer allocates: chunking a 13 MB write now allocates

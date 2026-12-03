@@ -344,7 +344,31 @@ module KrikriAwsSsm
       Overflow
     end
 
-    record Acceptance(T), disposition : Disposition, items : Array(T)
+    # `first` is the delivered item and `rest` the frames a closed gap
+    # released after it (nil unless a gap drained), so the common ordered,
+    # duplicate and buffered outcomes allocate nothing. The sequencer's state
+    # is fully advanced before an Acceptance exists: a caller that raises
+    # mid-`each` leaves nothing half-applied.
+    struct Acceptance(T)
+      getter disposition : Disposition
+      @first : T?
+      @rest : Array(T)?
+
+      def initialize(@disposition : Disposition, @first : T? = nil, @rest : Array(T)? = nil)
+      end
+
+      def each(& : T ->) : Nil
+        return unless @disposition.delivered?
+        yield @first.as(T)
+        @rest.try &.each { |entry| yield entry }
+      end
+
+      def items : Array(T)
+        result = [] of T
+        each { |item| result << item }
+        result
+      end
+    end
 
     # A buffered item and the bytes it holds, so the buffer can be metered
     # against the same limit as delivered output.
@@ -360,26 +384,26 @@ module KrikriAwsSsm
 
     def accept(sequence : Int64, item : T, size : Int64 = 0) : Acceptance(T)
       if sequence < @expected
-        Acceptance(T).new(Disposition::Duplicate, [] of T)
+        Acceptance(T).new(Disposition::Duplicate)
       elsif sequence == @expected
-        Acceptance(T).new(Disposition::Delivered, deliver(sequence, item))
+        deliver(sequence, item)
       elsif existing = @buffer[sequence]?
         # A retransmit of a frame already buffered replaces it; classifying
         # it as Overflow dropped a frame the agent is still waiting on.
         added = size - existing.size
         if @buffered_bytes + added > @max_bytes
-          Acceptance(T).new(Disposition::Overflow, [] of T)
+          Acceptance(T).new(Disposition::Overflow)
         else
           @buffered_bytes += added
           @buffer[sequence] = Entry(T).new(item, size)
-          Acceptance(T).new(Disposition::Buffered, [] of T)
+          Acceptance(T).new(Disposition::Buffered)
         end
       elsif @buffer.size >= @capacity || @buffered_bytes + size > @max_bytes
-        Acceptance(T).new(Disposition::Overflow, [] of T)
+        Acceptance(T).new(Disposition::Overflow)
       else
         @buffer[sequence] = Entry(T).new(item, size)
         @buffered_bytes += size
-        Acceptance(T).new(Disposition::Buffered, [] of T)
+        Acceptance(T).new(Disposition::Buffered)
       end
     end
 
@@ -387,15 +411,15 @@ module KrikriAwsSsm
       @buffer.size
     end
 
-    private def deliver(sequence : Int64, item : T) : Array(T)
-      items = [item]
+    private def deliver(sequence : Int64, item : T) : Acceptance(T)
       @expected = sequence + 1
+      rest = nil
       while entry = @buffer.delete(@expected)
-        items << entry.item
+        (rest ||= [] of T) << entry.item
         @buffered_bytes -= entry.size
         @expected += 1
       end
-      items
+      Acceptance(T).new(Disposition::Delivered, item, rest)
     end
   end
 end

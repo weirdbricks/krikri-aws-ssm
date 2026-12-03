@@ -802,6 +802,35 @@ describe KrikriAwsSsm::Session do
     end
   end
 
+  # Payloads are slices of their frames, so a flood of tiny outputs must be
+  # metered with the header each one keeps alive, not just its payload.
+  it "counts the retained frame header against the output buffer limit" do
+    gateway = KrikriAwsSsm::Testing::FakeGateway.new(SessionSpecData::CREDS)
+    gateway.agent_options = SessionSpecData.quiet_agent_options
+    begin
+      settings = SessionSpecData.settings(gateway)
+      settings.output_buffer_limit = 1024
+      session = KrikriAwsSsm::Session.open(settings)
+      begin
+        agent = receive_with_timeout(gateway.agents)
+        receive_with_timeout(agent.handshake_responses)
+
+        # 20 payload bytes in all, but ~2.4 KB of retained frames.
+        20.times do
+          agent.send_output("x")
+        rescue
+          break
+        end
+        assert wait_until(3.seconds) { session.closed? }
+        assert_instance_of KrikriAwsSsm::OutputBufferExceeded, session.error
+      ensure
+        session.terminate
+      end
+    ensure
+      gateway.close
+    end
+  end
+
   it "verifies control-plane and upgrade signatures in the configured region" do
     gateway = KrikriAwsSsm::Testing::FakeGateway.new(SessionSpecData::CREDS,
       region: "us-west-2")

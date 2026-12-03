@@ -167,4 +167,38 @@ describe KrikriAwsSsm::Message do
     end
     assert_equal "message type \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" exceeds 32 bytes", error.message
   end
+
+  it "decode_owned returns the payload as a slice of the passed frame" do
+    frame = KrikriAwsSsm::Message.new(message_type: "output_stream_data", payload: "hello".to_slice).encode
+    message = KrikriAwsSsm::Message.decode_owned(frame)
+    assert_equal "hello", String.new(message.payload)
+    assert_equal (frame.to_unsafe + 120).address, message.payload.to_unsafe.address
+    assert_equal "output_stream_data", message.message_type
+  end
+
+  it "decode copies the payload out of the passed frame" do
+    frame = KrikriAwsSsm::Message.new(message_type: "output_stream_data", payload: "hello".to_slice).encode
+    message = KrikriAwsSsm::Message.decode(frame)
+    refute_equal (frame.to_unsafe + 120).address, message.payload.to_unsafe.address
+  end
+
+  it "decode_owned still rejects digest mismatches and malformed frames" do
+    corrupted = MessageSpecData::WIRE.dup
+    corrupted[80] = 0x00_u8
+    assert_raises(KrikriAwsSsm::DigestMismatch) { KrikriAwsSsm::Message.decode_owned(corrupted) }
+    assert_raises(KrikriAwsSsm::ProtocolError) { KrikriAwsSsm::Message.decode_owned(Bytes.new(119)) }
+    frame = KrikriAwsSsm::Message.new(message_type: "input_stream_data", payload: "hi".to_slice).encode
+    frame[116, 4].copy_from(Bytes[0x00, 0x00, 0x00, 0x03])
+    assert_raises(KrikriAwsSsm::ProtocolError) { KrikriAwsSsm::Message.decode_owned(frame) }
+  end
+
+  it "parses unknown and NUL-padded message types like the general path" do
+    frame = KrikriAwsSsm::Message.new(message_type: "custom_type").encode
+    assert_equal "custom_type", KrikriAwsSsm::Message.decode(frame).message_type
+    frame[4, 32].fill(0_u8)
+    frame[4, 11].copy_from("acknowledge".to_slice)
+    assert_equal "acknowledge", KrikriAwsSsm::Message.decode(frame).message_type
+    frame[4, 32].fill(' '.ord.to_u8)
+    assert_raises(KrikriAwsSsm::ProtocolError) { KrikriAwsSsm::Message.decode(frame) }
+  end
 end

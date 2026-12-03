@@ -321,6 +321,62 @@ describe KrikriAwsSsm::InboundSequencer do
     assert_equal 0, sequencer.buffered
   end
 
+  it "yields in-order frames one at a time and advances the expected sequence" do
+    sequencer = KrikriAwsSsm::InboundSequencer(String).new
+    seen = [] of String
+    3.times do |index|
+      acceptance = sequencer.accept(index.to_i64, "m#{index}")
+      assert_equal KrikriAwsSsm::InboundSequencer::Disposition::Delivered, acceptance.disposition
+      acceptance.each { |item| seen << item }
+      assert_equal index + 1_i64, sequencer.expected
+    end
+    assert_equal ["m0", "m1", "m2"], seen
+  end
+
+  it "yields nothing for duplicate, buffered and overflow outcomes" do
+    sequencer = KrikriAwsSsm::InboundSequencer(String).new(1)
+    sequencer.accept(0_i64, "a")
+    [sequencer.accept(0_i64, "a"), sequencer.accept(2_i64, "c"), sequencer.accept(3_i64, "d")].each do |acceptance|
+      yielded = 0
+      acceptance.each { |_| yielded += 1 }
+      assert_equal 0, yielded
+    end
+    assert_equal 1_i64, sequencer.expected
+    assert_equal 1, sequencer.buffered
+  end
+
+  it "drains several buffered frames in order when a gap closes" do
+    sequencer = KrikriAwsSsm::InboundSequencer(String).new
+    sequencer.accept(3_i64, "d", 1)
+    sequencer.accept(1_i64, "b", 1)
+    sequencer.accept(2_i64, "c", 1)
+    seen = [] of String
+    sequencer.accept(0_i64, "a", 1).each { |item| seen << item }
+    assert_equal ["a", "b", "c", "d"], seen
+    assert_equal 4_i64, sequencer.expected
+    assert_equal 0, sequencer.buffered
+    assert_equal 0_i64, sequencer.buffered_bytes
+  end
+
+  it "leaves the sequencer consistent when delivery raises mid-drain" do
+    sequencer = KrikriAwsSsm::InboundSequencer(String).new
+    sequencer.accept(1_i64, "b", 1)
+    sequencer.accept(2_i64, "c", 1)
+    seen = [] of String
+    assert_raises(Exception) do
+      sequencer.accept(0_i64, "a", 1).each do |item|
+        seen << item
+        raise "boom" if item == "b"
+      end
+    end
+    assert_equal ["a", "b"], seen
+    assert_equal 3_i64, sequencer.expected
+    assert_equal 0, sequencer.buffered
+    assert_equal 0_i64, sequencer.buffered_bytes
+    assert_equal KrikriAwsSsm::InboundSequencer::Disposition::Duplicate, sequencer.accept(2_i64, "c").disposition
+    assert_equal ["d"], sequencer.accept(3_i64, "d").items
+  end
+
   it "drops duplicates without delivering them" do
     sequencer = KrikriAwsSsm::InboundSequencer(String).new
     sequencer.accept(0_i64, "a")

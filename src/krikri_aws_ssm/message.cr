@@ -90,6 +90,17 @@ module KrikriAwsSsm
     # Decode one frame and verify its payload digest. Raises `ProtocolError`
     # for malformed input and `DigestMismatch` when the digest does not match.
     def self.decode(bytes : Bytes) : Message
+      decode(bytes, owned: false)
+    end
+
+    # Like `decode`, but takes ownership of `bytes`: the payload is a slice of
+    # the passed buffer instead of a copy. The caller must not reuse or mutate
+    # `bytes` afterwards. The payload keeps the whole frame alive.
+    def self.decode_owned(bytes : Bytes) : Message
+      decode(bytes, owned: true)
+    end
+
+    private def self.decode(bytes : Bytes, owned : Bool) : Message
       raise ProtocolError.new("message shorter than its #{TOTAL_HEADER_LENGTH}-byte header") if bytes.size < TOTAL_HEADER_LENGTH
 
       header_length = read_u32(bytes, 0)
@@ -97,16 +108,15 @@ module KrikriAwsSsm
 
       # The type is ASCII by construction; no UTF-8 validation is done on a
       # hostile field, matching the reference (dispatch is an exact match).
-      message_type = String.new(bytes[4, MESSAGE_TYPE_LENGTH]).tr("\0", " ").strip
+      message_type = parse_message_type(bytes[4, MESSAGE_TYPE_LENGTH])
       raise ProtocolError.new("message type is empty") if message_type.empty?
 
       schema_version = read_u32(bytes, 36)
       created_date = read_u64(bytes, 40)
       sequence_number = read_u64(bytes, 48).to_i64!
       flags = read_u64(bytes, 56)
-      message_id = UUIDCodec.decode(bytes[64, 16])
-      payload_digest = Bytes.new(32)
-      bytes[80, 32].copy_to(payload_digest)
+      message_id = read_uuid(bytes, 64)
+      payload_digest = bytes[80, 32]
       payload_type = read_u32(bytes, 112)
       payload_length = read_u32(bytes, 116)
 
@@ -118,8 +128,8 @@ module KrikriAwsSsm
           "payload length #{payload_length} does not match frame size #{bytes.size - TOTAL_HEADER_LENGTH}")
       end
 
-      payload = Bytes.new(payload_length)
-      bytes[TOTAL_HEADER_LENGTH, payload_length].copy_to(payload) unless payload.empty?
+      payload = bytes[TOTAL_HEADER_LENGTH, payload_length]
+      payload = payload.dup unless owned || payload.empty?
 
       verify_digest!(message_type, payload, payload_digest)
       new(header_length, message_type, schema_version, created_date, sequence_number,
@@ -131,8 +141,9 @@ module KrikriAwsSsm
     private def self.verify_digest!(message_type : String, payload : Bytes, digest : Bytes) : Nil
       return if payload.empty?
       return if MessageType.digest_exempt?(message_type)
-      return if Digest::SHA256.digest(payload) == digest
-      raise DigestMismatch.new(message_type, digest, Digest::SHA256.digest(payload))
+      actual = Digest::SHA256.digest(payload)
+      return if actual == digest
+      raise DigestMismatch.new(message_type, digest, actual)
     end
 
     private def write_message_type(bytes : Bytes) : Nil
@@ -154,6 +165,28 @@ module KrikriAwsSsm
 
     private def write_u64(bytes : Bytes, offset : Int32, value : UInt64) : Nil
       IO::ByteFormat::BigEndian.encode(value, bytes[offset, 8])
+    end
+
+    # Known types resolve to their constant without allocating; anything else
+    # takes the general path (NUL mapped to a space, then stripped).
+    private def self.parse_message_type(field : Bytes) : String
+      last = field.size
+      while last > 0 && (field[last - 1] == 0_u8 || field[last - 1] == 32_u8)
+        last -= 1
+      end
+      trimmed = field[0, last]
+      {% for name in %w[OUTPUT_STREAM_DATA ACKNOWLEDGE CHANNEL_CLOSED INPUT_STREAM_DATA START_PUBLICATION PAUSE_PUBLICATION] %}
+        return MessageType::{{ name.id }} if trimmed == MessageType::{{ name.id }}.to_slice
+      {% end %}
+      String.new(field).tr("\0", " ").strip
+    end
+
+    # `UUIDCodec.decode` without the intermediate heap buffer.
+    private def self.read_uuid(bytes : Bytes, offset : Int32) : UUID
+      rfc = uninitialized StaticArray(UInt8, 16)
+      rfc.to_slice[0, 8].copy_from(bytes[offset + 8, 8])
+      rfc.to_slice[8, 8].copy_from(bytes[offset, 8])
+      UUID.new(rfc)
     end
 
     private def self.read_u32(bytes : Bytes, offset : Int32) : UInt32

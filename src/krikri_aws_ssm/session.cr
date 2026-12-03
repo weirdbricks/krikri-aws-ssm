@@ -212,7 +212,7 @@ module KrikriAwsSsm
       loop do
         output = @output_mutex.synchronize do
           item = @output.shift?
-          @output_bytes -= item.bytes.size if item
+          @output_bytes -= output_cost(item.bytes) if item
           item
         end
         return output if output
@@ -550,7 +550,7 @@ module KrikriAwsSsm
       # A frame from the connection `resume` replaced must never touch the
       # resumed session (output, acks or a close).
       return unless current?(generation)
-      message = Message.decode(bytes)
+      message = Message.decode_owned(bytes)
       case message.message_type
       when MessageType::OUTPUT_STREAM_DATA
         handle_output_stream(message, generation)
@@ -575,12 +575,12 @@ module KrikriAwsSsm
     end
 
     private def handle_output_stream(message : Message, generation : Int32) : Nil
-      acceptance = @inbound.accept(message.sequence_number, message, message.payload.size.to_i64)
+      acceptance = @inbound.accept(message.sequence_number, message, output_cost(message.payload))
       case acceptance.disposition
       when InboundSequencer::Disposition::Delivered
         mark_progress
         @state_mutex.synchronize { @gap_since = nil } if @inbound.buffered.zero?
-        acceptance.items.each do |item|
+        acceptance.each do |item|
           if item.payload_type == PayloadType::HandshakeRequest.value
             # The handshake handler can block on the KMS GenerateDataKey round
             # trip; run it off the reader so ping/ack/liveness frames keep
@@ -699,6 +699,14 @@ module KrikriAwsSsm
       close!(CloseReason::ProtocolError, generation: generation)
     end
 
+    # Bytes an unread payload holds against `Settings#output_buffer_limit`:
+    # a zero-copy payload keeps its whole frame alive, so the header counts
+    # too (a decrypted payload is over-counted by the same amount, which only
+    # makes the cap conservative).
+    private def output_cost(bytes : Bytes) : Int64
+      bytes.size.to_i64 + Message::TOTAL_HEADER_LENGTH
+    end
+
     # Never blocks: the websocket reader has to keep consuming frames even
     # when the caller is not draining output. Memory is capped by
     # `Settings#output_buffer_limit`.
@@ -709,11 +717,12 @@ module KrikriAwsSsm
         if @output_finished
           false
         else
-          # The payload is an owned buffer (Message.decode copies it, and a
-          # decrypted payload is freshly allocated), so it is not copied again
-          # on the reader's hot path.
+          # Not copied on the reader's hot path: a plaintext payload is a
+          # slice of its owned frame (Message.decode_owned) and a decrypted
+          # one is freshly allocated. `output_cost` meters the frame header
+          # the slice keeps alive.
           @output << Output.new(stream, bytes)
-          @output_bytes += bytes.size
+          @output_bytes += output_cost(bytes)
           overflow = @output_bytes > @settings.output_buffer_limit
           true
         end
