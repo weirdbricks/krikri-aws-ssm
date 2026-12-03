@@ -726,6 +726,56 @@ describe KrikriAwsSsm::Session do
     end
   end
 
+  # Writers woken together must not all pass the window check: admission and
+  # tracking happen under one lock, so the window holds even when every
+  # blocked writer sees room at once. The unlocked check-then-track gap was
+  # microseconds wide and did not reproduce here (peak stayed at 2 in 20
+  # four-worker runs), so this guards the invariant rather than reproducing
+  # the race.
+  it "keeps concurrent writers within the send window" do
+    gateway = KrikriAwsSsm::Testing::FakeGateway.new(SessionSpecData::CREDS)
+    gateway.agent_options = SessionSpecData.quiet_agent_options
+    begin
+      settings = SessionSpecData.settings(gateway)
+      # Two encoded 1 KiB frames fill it: the second is admitted at 1,144 B.
+      settings.send_window_bytes = 2048
+      session = KrikriAwsSsm::Session.open(settings)
+      begin
+        agent = receive_with_timeout(gateway.agents)
+        receive_with_timeout(agent.handshake_responses)
+        agent.hold_acks
+
+        done = Channel(Exception?).new(8)
+        8.times do
+          spawn do
+            session.write(Bytes.new(1024, 65_u8))
+            done.send(nil)
+          rescue ex
+            done.send(ex)
+          end
+        end
+        assert wait_until(2.seconds) { session.pending == 2 }
+        # Six writers are now blocked; releasing the acks wakes all of them.
+        agent.release_acks
+        8.times do
+          select
+          when error = done.receive
+            assert_nil error
+          when timeout(5.seconds)
+            flunk "a writer did not finish"
+          end
+        end
+        assert wait_until(3.seconds) { session.pending == 0 }
+        assert session.stats.peak_pending <= 2,
+          "#{session.stats.peak_pending} frames in flight with a 2-frame window"
+      ensure
+        session.terminate
+      end
+    ensure
+      gateway.close
+    end
+  end
+
   it "closes a session whose acknowledgements stall while output keeps flowing" do
     gateway = KrikriAwsSsm::Testing::FakeGateway.new(SessionSpecData::CREDS)
     gateway.agent_options = SessionSpecData.quiet_agent_options

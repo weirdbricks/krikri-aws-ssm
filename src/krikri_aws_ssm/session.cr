@@ -166,8 +166,7 @@ module KrikriAwsSsm
       Chunker.each_chunk(bytes, @settings.chunk_size) do |chunk|
         # The reference plugin rewrites a lone LF to CR for the pty.
         chunk = Bytes[13_u8] if chunk.size == 1 && chunk[0] == 10_u8
-        await_send_room
-        send_input(PayloadType::Output.value, chunk)
+        send_input(PayloadType::Output.value, chunk, windowed: true)
       end
     end
 
@@ -186,8 +185,7 @@ module KrikriAwsSsm
       return if bytes.empty?
 
       Chunker.each_chunk(bytes, @settings.chunk_size) do |chunk|
-        await_send_room
-        send_input(PayloadType::Output.value, chunk)
+        send_input(PayloadType::Output.value, chunk, windowed: true)
       end
     end
 
@@ -881,12 +879,35 @@ module KrikriAwsSsm
 
     # --- outbound ----------------------------------------------------------
 
-    private def send_input(payload_type : UInt32, payload : Bytes) : Nil
+    # A *windowed* send (caller data) first waits for the send window. The
+    # reference plugin silently drops the oldest unacknowledged message when
+    # its buffer fills, which abandons a sequence the agent is still waiting
+    # for and stalls the stream. Waiting keeps the in-order stream intact and,
+    # with a window sized to the agent's receive path
+    # (Settings#send_window_bytes), stops a burst from overrunning the service
+    # and being dropped. The room check and the tracking of the frame happen
+    # under one `@write_mutex` hold, so concurrent writers woken together
+    # cannot all pass the check and overshoot the window; the wait itself is
+    # outside the lock. The liveness loop closes a session whose
+    # acknowledgements stop, and `wake` releases the wait on close.
+    private def send_input(payload_type : UInt32, payload : Bytes, windowed : Bool = false) : Nil
+      loop do
+        return if send_input_admitted?(payload_type, payload, windowed)
+        @reliability.await_room
+      end
+    end
+
+    # Sends the frame and returns true, or returns false (sending nothing)
+    # when *windowed* and the send window is full.
+    private def send_input_admitted?(payload_type : UInt32, payload : Bytes, windowed : Bool) : Bool
       # Pin the frame to the connection this caller wrote for: a send that
       # overlaps `resume` must fail rather than land on the new websocket.
       generation = @state_mutex.synchronize { @generation }
       @write_mutex.synchronize do
         raise_closed if closed?
+        if windowed && @reliability.pending_bytes >= @settings.send_window_bytes
+          return false
+        end
         if payload_type == PayloadType::Output.value
           if encrypter = active_encrypter
             payload = encrypter.encrypt(payload)
@@ -911,21 +932,7 @@ module KrikriAwsSsm
           raise ex
         end
       end
-    end
-
-    # Wait for the send window: the reference plugin silently drops the oldest
-    # unacknowledged message when its buffer fills, which abandons a sequence
-    # the agent is still waiting for and stalls the stream. Waiting keeps the
-    # in-order stream intact and, with a window sized to the agent's receive
-    # path (Settings#send_window_bytes), stops a burst from overrunning the
-    # service and being dropped. The liveness loop closes a session whose
-    # acknowledgements stop, and `wake` releases this wait on close.
-    private def await_send_room : Nil
-      loop do
-        raise_closed if closed?
-        return if @reliability.pending_bytes < @settings.send_window_bytes
-        @reliability.await_room
-      end
+      true
     end
 
     private def acknowledge(message : Message, generation : Int32) : Nil
