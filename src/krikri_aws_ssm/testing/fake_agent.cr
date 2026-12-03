@@ -25,6 +25,9 @@ module KrikriAwsSsm::Testing
       # First delivery of these inbound sequences is dropped without an ack,
       # which exercises the client's retransmission queue.
       property drop_first_delivery : Set(Int64) = Set(Int64).new
+      # Sequence => number of leading copies to drop (no ack, not processed),
+      # so a frame can be lost more than once before a retransmit lands.
+      property drop_deliveries : Hash(Int64, Int32) = {} of Int64 => Int32
       # Extra environment for the pty shell (merged over this process's
       # own), so a spec can put a stub `sudo` or a PATH on the "target"
       # without mutating the test process's ENV.
@@ -56,6 +59,7 @@ module KrikriAwsSsm::Testing
     @inbound = InboundSequencer(Message).new
     @out_sequence = 0_i64
     @dropped = Set(Int64).new
+    @drop_counts = Hash(Int64, Int32).new(0)
     @acks_held = false
     @held_acks = [] of AcknowledgeContent
     @stopped = false
@@ -240,6 +244,11 @@ module KrikriAwsSsm::Testing
       @out_mutex.synchronize do
         if @options.drop_first_delivery.includes?(sequence) && !@dropped.includes?(sequence)
           @dropped << sequence
+          return false
+        end
+        limit = @options.drop_deliveries[sequence]?
+        if limit && @drop_counts[sequence] < limit
+          @drop_counts[sequence] += 1
           return false
         end
         true

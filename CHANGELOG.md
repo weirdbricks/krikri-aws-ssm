@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add opt-in deadline-driven retransmission
+  (`Settings#retransmit_on_deadline`, default off): the retransmit fiber wakes
+  at the queue head's RTO instead of polling every 100ms. Live, it recovered a
+  lossy 96 KiB-window upload 9-16% faster and made no difference at the 72 KiB
+  default, where it adds spurious retransmissions. Recovery stays head-only.
 - Add `Settings#min_retransmission_timeout` (default 50ms, unchanged) to set
   the RTO floor. A live A/B at 50-150ms cut spurious retransmissions but showed
   no clear wall-time gain; see `docs/protocol.md`.

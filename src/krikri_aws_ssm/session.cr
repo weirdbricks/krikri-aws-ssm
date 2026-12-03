@@ -40,6 +40,10 @@ module KrikriAwsSsm
   # callers are allowed but their chunks interleave; a `write` that fails
   # mid-stream may already have delivered a prefix.
   class Session
+    # Longest the deadline-driven retransmit fiber waits without
+    # re-evaluating the queue head.
+    RETRANSMIT_WAIT_CAP = 100.milliseconds
+
     getter session_id : String
     getter client_id : String
 
@@ -426,20 +430,51 @@ module KrikriAwsSsm
     end
 
     private def retransmit_loop(generation : Int32) : Nil
+      return retransmit_on_deadline_loop(generation) if @settings.retransmit_on_deadline?
       while current?(generation)
         sleep 100.milliseconds
         next unless current?(generation)
-        begin
-          if frame = @reliability.retransmission
-            send_raw(frame, generation)
-          end
-        rescue ex : Reliability::RetransmissionTimeout
-          close!(CloseReason::ProtocolError, ex, generation)
-        rescue ChannelClosed
-          # The session went away between the loop guard and the send.
-          break
-        end
+        break unless retransmit_head(generation)
       end
+    end
+
+    # Deadline-driven variant: sleep until the head's RTO expires instead of
+    # polling. Still head-only: one frame per pass, and its send time is
+    # refreshed so the next deadline is a full RTO away. A signal from
+    # `Reliability#head_changed` ends the wait early; the cap bounds the
+    # damage of a missed signal or an RTO re-estimate.
+    private def retransmit_on_deadline_loop(generation : Int32) : Nil
+      while current?(generation)
+        wait = RETRANSMIT_WAIT_CAP
+        if deadline = @reliability.next_retransmission_at
+          wait = (deadline - Time.instant).clamp(Time::Span.zero, RETRANSMIT_WAIT_CAP)
+        end
+        if wait > Time::Span.zero
+          select
+          when @reliability.head_changed.receive
+            # Pass the token on if it was meant for a newer generation.
+            @reliability.wake unless current?(generation)
+            next
+          when timeout(wait)
+          end
+        end
+        next unless current?(generation)
+        break unless retransmit_head(generation)
+      end
+    end
+
+    # Resends the head if due. Returns false when the loop must stop.
+    private def retransmit_head(generation : Int32) : Bool
+      if frame = @reliability.retransmission
+        send_raw(frame, generation)
+      end
+      true
+    rescue ex : Reliability::RetransmissionTimeout
+      close!(CloseReason::ProtocolError, ex, generation)
+      true
+    rescue ChannelClosed
+      # The session went away between the loop guard and the send.
+      false
     end
 
     private def ping_loop(generation : Int32) : Nil

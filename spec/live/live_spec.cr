@@ -36,6 +36,8 @@ module LiveSpecData
     if millis = ENV["SSM_LIVE_MIN_RTO_MS"]?.try(&.to_i64?)
       settings.min_retransmission_timeout = millis.milliseconds
     end
+    # Deadline-driven retransmission instead of the 100ms poll, for an A/B.
+    settings.retransmit_on_deadline = true if ENV["SSM_LIVE_RETRANSMIT_DEADLINE"]? == "1"
     # A session document other than the account default, e.g. one without
     # kmsKeyId for an unencrypted A/B against a KMS-mandated default.
     if document = ENV["SSM_LIVE_DOCUMENT"]?.presence

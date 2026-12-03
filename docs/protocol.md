@@ -214,6 +214,20 @@ At the 72 KiB default, interleaved runs with floors of 50/80/100/150ms gave
 times (7.21/6.55/5.97/7.00 s) were dominated by RTT variation on the day, so
 the default floor is unchanged.
 
+`Settings#retransmit_on_deadline` (off by default) replaces the 100ms
+retransmit scan with a wakeup at the head's deadline (`sent_at + RTO`); it is
+still head-only, one frame per RTO. Live medians (3 runs each):
+
+| Window | Polling (50ms floor) | Deadline, 50ms floor | Deadline, 100ms floor |
+|---|---:|---:|---:|
+| 72 KiB (no real loss) | 5.42 s / 5.94 s | 5.38 s / 5.81 s | 5.67 s |
+| 96 KiB (real loss) | 7.73 s / 7.84 s | 6.48 s | 7.13 s |
+
+(Two sessions; the pair of values is each session's polling or deadline-50ms
+median.) Deadline mode only helps once messages are really lost; at the
+default window it adds spurious retransmissions (15-25 per 4 MiB at a 50ms
+floor, 3-11 at 100ms) for no wall-time change, so polling stays the default.
+
 - `TCP_NODELAY` is still set (Go's `net` package, and therefore the reference
   plugin, disables Nagle by default; Crystal's `TCPSocket` does not). Measured
   at a 64 KiB window, on/off made no difference (5.5 s vs 5.9 s); it is not the

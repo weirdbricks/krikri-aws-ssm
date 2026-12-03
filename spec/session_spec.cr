@@ -1147,3 +1147,92 @@ describe "KrikriAwsSsm::Session KMS encryption" do
     end
   end
 end
+
+module RetransmitSpecData
+  # Writes `chunks` one-byte frames (sequences 1..chunks) against an agent
+  # that drops the given deliveries, and returns what the agent saw.
+  def self.run(deadline : Bool, drops : Hash(Int64, Int32), chunks : Int32,
+               acked_between : Bool = false) : {Array(Bytes), Int64}
+    options = SessionSpecData.quiet_agent_options
+    options.drop_deliveries = drops
+    gateway = KrikriAwsSsm::Testing::FakeGateway.new(SessionSpecData::CREDS, options)
+    begin
+      settings = SessionSpecData.settings(gateway)
+      settings.retransmit_on_deadline = deadline
+      session = KrikriAwsSsm::Session.open(settings)
+      begin
+        agent = receive_with_timeout(gateway.agents)
+        receive_with_timeout(agent.handshake_responses)
+        chunks.times do |index|
+          session.write_raw(Bytes[index.to_u8])
+          if acked_between
+            wait_until(10.seconds) { session.pending == 0 }
+          end
+        end
+        received = Array(Bytes).new
+        chunks.times { received << receive_with_timeout(agent.received_input, 10.seconds) }
+        {received, session.stats.retransmissions}
+      ensure
+        session.terminate
+      end
+    ensure
+      gateway.close
+    end
+  end
+end
+
+macro retransmission_specs(deadline)
+    it "recovers one dropped frame in order without duplicates" do
+      received, retransmissions = RetransmitSpecData.run({{ deadline }}, {2_i64 => 1}, 4)
+      assert_equal [0, 1, 2, 3], received.map(&.[0])
+      assert_equal 1_i64, retransmissions
+    end
+
+    it "recovers several consecutive dropped frames head-first" do
+      received, retransmissions = RetransmitSpecData.run(
+        {{ deadline }}, {1_i64 => 1, 2_i64 => 1, 3_i64 => 2}, 5)
+      assert_equal [0, 1, 2, 3, 4], received.map(&.[0])
+      assert retransmissions >= 4_i64
+    end
+
+    it "recovers losses separated by acknowledged frames" do
+      received, retransmissions = RetransmitSpecData.run(
+        {{ deadline }}, {1_i64 => 1, 4_i64 => 1}, 6, acked_between: true)
+      assert_equal [0, 1, 2, 3, 4, 5], received.map(&.[0])
+      assert retransmissions >= 2_i64
+    end
+
+    it "does not retransmit without loss" do
+      received, retransmissions = RetransmitSpecData.run({{ deadline }}, {} of Int64 => Int32, 4)
+      assert_equal [0, 1, 2, 3], received.map(&.[0])
+      assert_equal 0_i64, retransmissions
+    end
+
+    it "exits promptly when closed during a timer wait" do
+      options = SessionSpecData.quiet_agent_options
+      options.drop_deliveries = {1_i64 => 1000}
+      gateway = KrikriAwsSsm::Testing::FakeGateway.new(SessionSpecData::CREDS, options)
+      begin
+        settings = SessionSpecData.settings(gateway)
+        settings.retransmit_on_deadline = {{ deadline }}
+        session = KrikriAwsSsm::Session.open(settings)
+        agent = receive_with_timeout(gateway.agents)
+        receive_with_timeout(agent.handshake_responses)
+        session.write_raw(Bytes[1_u8])
+        started = Time.instant
+        session.terminate
+        assert session.closed?
+        assert Time.instant - started < 2.seconds
+      ensure
+        gateway.close
+      end
+    end
+end
+
+describe "Session retransmission (polling)" do
+  retransmission_specs(false)
+end
+
+describe "Session retransmission (deadline)" do
+  retransmission_specs(true)
+end

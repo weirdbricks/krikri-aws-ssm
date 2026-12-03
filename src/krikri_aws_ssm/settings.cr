@@ -51,6 +51,9 @@ module KrikriAwsSsm
     # Lower bound of the retransmission timeout. Raise it to stop spurious
     # retransmissions on a high-latency link.
     property min_retransmission_timeout : Time::Span
+    # Experimental: wake the retransmission fiber at the queue head's RTO
+    # deadline instead of polling every 100ms.
+    property? retransmit_on_deadline : Bool
     # Bytes of unread output buffered before the session is closed.
     property output_buffer_limit : Int64
     # Disable Nagle on the data-channel socket. Only turn this off to measure
@@ -73,7 +76,8 @@ module KrikriAwsSsm
                    @send_window_bytes : Int64 = DEFAULT_SEND_WINDOW_BYTES,
                    @output_buffer_limit : Int64 = DEFAULT_OUTPUT_BUFFER_LIMIT,
                    @tcp_nodelay : Bool = true,
-                   @min_retransmission_timeout : Time::Span = Reliability::MIN_RTO)
+                   @min_retransmission_timeout : Time::Span = Reliability::MIN_RTO,
+                   @retransmit_on_deadline : Bool = false)
       raise ConfigurationError.new("target must not be empty") if @target.empty?
       raise ConfigurationError.new("region must not be empty") if @region.empty?
       raise ConfigurationError.new("chunk_size must be positive") unless @chunk_size > 0

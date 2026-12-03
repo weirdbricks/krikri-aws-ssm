@@ -403,3 +403,58 @@ describe KrikriAwsSsm::StreamUrl do
     assert_equal "wss://host/path", KrikriAwsSsm::StreamUrl.redact(uri)
   end
 end
+
+describe "Reliability#next_retransmission_at" do
+  it "is nil with nothing pending" do
+    clock = Time::Instant.new(0_i64, 0_i32)
+    reliability = KrikriAwsSsm::Reliability.new(now: -> { clock })
+    assert_nil reliability.next_retransmission_at
+  end
+
+  it "is the head's send time plus the RTO and moves when the head is acked or resent" do
+    clock = Time::Instant.new(0_i64, 0_i32)
+    start = clock
+    reliability = KrikriAwsSsm::Reliability.new(now: -> { clock })
+    first = reliability.allocate
+    second = reliability.allocate
+    reliability.track(first, Bytes[1])
+    clock += 30.milliseconds
+    reliability.track(second, Bytes[2])
+    assert_equal start + 200.milliseconds, reliability.next_retransmission_at
+
+    # An ack of the non-head keeps the head's send time; only a fresh RTO
+    # estimate can move the deadline.
+    reliability.acknowledge(second)
+    assert_equal start + reliability.retransmission_timeout, reliability.next_retransmission_at
+
+    # A resend refreshes the send time: a full RTO from now, one frame only.
+    clock += 200.milliseconds
+    assert_equal Bytes[1], reliability.retransmission
+    assert_nil reliability.retransmission
+    assert_equal clock + reliability.retransmission_timeout, reliability.next_retransmission_at
+
+    reliability.acknowledge(first)
+    assert_nil reliability.next_retransmission_at
+  end
+
+  it "signals head_changed on an empty-queue track and on a head ack, not on a non-head ack" do
+    reliability = KrikriAwsSsm::Reliability.new
+    signal = reliability.head_changed
+    drained = -> { select
+    when signal.receive? then true
+    else
+      false
+    end }
+
+    first = reliability.allocate
+    second = reliability.allocate
+    reliability.track(first, Bytes[1])
+    assert drained.call
+    reliability.track(second, Bytes[2])
+    refute drained.call
+    reliability.acknowledge(second)
+    refute drained.call
+    reliability.acknowledge(first)
+    assert drained.call
+  end
+end

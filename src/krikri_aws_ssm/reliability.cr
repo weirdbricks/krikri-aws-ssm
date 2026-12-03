@@ -106,6 +106,7 @@ module KrikriAwsSsm
       @samples = Array(Time::Span).new(RTT_SAMPLE_CAPACITY)
       @sample_cursor = 0
       @room = Channel(Nil).new(1)
+      @head_changed = Channel(Nil).new(1)
     end
 
     # Allocate the next outbound sequence number.
@@ -121,12 +122,14 @@ module KrikriAwsSsm
       @mutex.synchronize do
         # A new stream starts the ack-stall clock even if the channel sat
         # idle for longer than the deadline beforehand.
-        @last_ack_at = @now.call if @queue.empty?
+        was_empty = @queue.empty?
+        @last_ack_at = @now.call if was_empty
         @queue << Pending.new(bytes, sequence, @now.call, 0)
         @pending_bytes += bytes.size
         @messages_sent += 1
         @bytes_sent += bytes.size
         @peak_pending = @queue.size if @queue.size > @peak_pending
+        notify_head_changed if was_empty
       end
     end
 
@@ -140,6 +143,7 @@ module KrikriAwsSsm
         @pending_bytes -= pending.bytes.size
         @messages_sent -= 1
         @bytes_sent -= pending.bytes.size
+        notify_head_changed if index == 0
       end
     end
 
@@ -170,6 +174,7 @@ module KrikriAwsSsm
           @acks += 1
           @bytes_acked += pending.bytes.size
           @pending_bytes -= pending.bytes.size
+          notify_head_changed if index == 0
           true
         else
           @duplicate_acks += 1
@@ -198,6 +203,25 @@ module KrikriAwsSsm
         @retransmissions += 1
         head.bytes
       end
+    end
+
+    # When the queue head's retransmission timeout expires, or nil with
+    # nothing pending. Only the head is ever resent, so this is the single
+    # deadline a timer needs; it moves when the head is acknowledged, the
+    # head is resent, or the RTO is re-estimated.
+    def next_retransmission_at : Time::Instant?
+      @mutex.synchronize do
+        head = @queue[0]?
+        head.sent_at + @retransmission_timeout if head
+      end
+    end
+
+    # Signalled (one buffered token) when the head or its deadline changes:
+    # a frame tracked onto an empty queue, the head acknowledged or rolled
+    # back, or `wake`. A deadline-driven timer selects on it and recomputes
+    # `next_retransmission_at`.
+    def head_changed : Channel(Nil)
+      @head_changed
     end
 
     def pending : Int32
@@ -231,6 +255,7 @@ module KrikriAwsSsm
     # acknowledgements that will never arrive.
     def wake : Nil
       notify_room
+      notify_head_changed
     end
 
     def pending_sequences : Array(Int64)
@@ -281,6 +306,14 @@ module KrikriAwsSsm
         @sample_cursor = (@sample_cursor + 1) % RTT_SAMPLE_CAPACITY
       end
       update_rto(rtt)
+    end
+
+    # Non-blocking, so it is safe under the queue mutex.
+    private def notify_head_changed : Nil
+      select
+      when @head_changed.send(nil)
+      else
+      end
     end
 
     private def notify_room : Nil
