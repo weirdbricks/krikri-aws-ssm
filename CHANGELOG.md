@@ -1,7 +1,10 @@
 # Changelog
 
-## 1.1.0 (2026-12-02)
+## 1.1.0 (2026-12-03)
 
+- Concurrent writers can no longer overshoot the send window: the room check
+  and tracking of the frame now happen under one lock (the check used to run
+  before the write lock, so writers woken by one ack could all pass it).
 - Document bulk-transfer settings: the agent limits frames per second, so
   16 KiB chunks with a 256 KiB window and deadline retransmission (10ms floor)
   move data ~2x faster over a home uplink and ~30x in-region. Defaults are
