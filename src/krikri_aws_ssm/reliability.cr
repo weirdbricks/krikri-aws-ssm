@@ -106,6 +106,8 @@ module KrikriAwsSsm
       @samples = Array(Time::Span).new(RTT_SAMPLE_CAPACITY)
       @sample_cursor = 0
       @room = Channel(Nil).new(1)
+      @waiter_mutex = Mutex.new
+      @waiters = Array(Channel(Nil)).new
       @head_changed = Channel(Nil).new(1)
     end
 
@@ -123,8 +125,9 @@ module KrikriAwsSsm
         # A new stream starts the ack-stall clock even if the channel sat
         # idle for longer than the deadline beforehand.
         was_empty = @queue.empty?
-        @last_ack_at = @now.call if was_empty
-        @queue << Pending.new(bytes, sequence, @now.call, 0)
+        now = @now.call
+        @last_ack_at = now if was_empty
+        @queue << Pending.new(bytes, sequence, now, 0)
         @pending_bytes += bytes.size
         @messages_sent += 1
         @bytes_sent += bytes.size
@@ -169,8 +172,9 @@ module KrikriAwsSsm
           end
           # Karn's algorithm: a retransmitted message's sample belongs to
           # neither send, so it would skew the RTO.
-          record_rtt(@now.call - pending.sent_at) if pending.attempts.zero?
-          @last_ack_at = @now.call
+          now = @now.call
+          record_rtt(now - pending.sent_at) if pending.attempts.zero?
+          @last_ack_at = now
           @acks += 1
           @bytes_acked += pending.bytes.size
           @pending_bytes -= pending.bytes.size
@@ -192,14 +196,15 @@ module KrikriAwsSsm
       @mutex.synchronize do
         return if @queue.empty?
         head = @queue[0]
-        return if @now.call - head.sent_at < @retransmission_timeout
+        now = @now.call
+        return if now - head.sent_at < @retransmission_timeout
 
         attempts = head.attempts + 1
         if attempts > @max_attempts
           raise RetransmissionTimeout.new(
             "message #{head.sequence} was resent #{@max_attempts} times without acknowledgement")
         end
-        @queue[0] = Pending.new(head.bytes, head.sequence, @now.call, attempts)
+        @queue[0] = Pending.new(head.bytes, head.sequence, now, attempts)
         @retransmissions += 1
         head.bytes
       end
@@ -241,18 +246,27 @@ module KrikriAwsSsm
 
     # Block until `acknowledge` frees a slot (or `wake` is called because the
     # session closed). The caller re-checks its pending count and
-    # `Session#closed?`. Only one waiter token is buffered, so with several
-    # waiters the rest wake on the timeout and re-check.
+    # `Session#closed?`. Every blocked waiter is woken by each notification;
+    # the sticky `@room` token additionally covers a notification that lands
+    # between the caller's re-check and this registration. The 100ms timeout
+    # is a safety net.
     def await_room : Nil
-      select
-      when @room.receive?
-      when timeout(100.milliseconds)
+      mine = Channel(Nil).new(1)
+      @waiter_mutex.synchronize { @waiters << mine }
+      begin
+        select
+        when mine.receive?
+        when @room.receive?
+        when timeout(100.milliseconds)
+        end
+      ensure
+        @waiter_mutex.synchronize { @waiters.delete(mine) }
       end
     end
 
-    # Wake an `await_room` waiter (one buffered token). Called on close so a
-    # blocked writer observes the closed session instead of hanging on
-    # acknowledgements that will never arrive.
+    # Wake every `await_room` waiter. Called on close so a blocked writer
+    # observes the closed session instead of hanging on acknowledgements that
+    # will never arrive.
     def wake : Nil
       notify_room
       notify_head_changed
@@ -269,27 +283,37 @@ module KrikriAwsSsm
     end
 
     def stats : Stats
-      @mutex.synchronize do
-        sorted = @samples.sort
-        Stats.new(
-          elapsed: @now.call - @started_at,
-          messages_sent: @messages_sent,
-          bytes_sent: @bytes_sent,
-          acks: @acks,
-          bytes_acked: @bytes_acked,
-          retransmissions: @retransmissions,
-          pending: @queue.size,
-          pending_bytes: @pending_bytes,
-          peak_pending: @peak_pending,
-          ack_idle: @now.call - @last_ack_at,
-          ack_samples: sorted.size,
-          ack_min: sorted.first?,
-          ack_median: percentile(sorted, 0.50),
-          ack_p95: percentile(sorted, 0.95),
-          ack_max: sorted.last?,
-          duplicate_acks: @duplicate_acks,
-        )
+      # Copy under the lock, sort outside it: the sort is O(n log n) over up
+      # to RTT_SAMPLE_CAPACITY samples and must not stall track/acknowledge.
+      samples, c = @mutex.synchronize do
+        now = @now.call
+        {@samples.dup, {
+          elapsed: now - @started_at, messages_sent: @messages_sent,
+          bytes_sent: @bytes_sent, acks: @acks, bytes_acked: @bytes_acked,
+          retransmissions: @retransmissions, pending: @queue.size,
+          pending_bytes: @pending_bytes, peak_pending: @peak_pending,
+          ack_idle: now - @last_ack_at, duplicate_acks: @duplicate_acks,
+        }}
       end
+      samples.sort!
+      Stats.new(
+        elapsed: c[:elapsed],
+        messages_sent: c[:messages_sent],
+        bytes_sent: c[:bytes_sent],
+        acks: c[:acks],
+        bytes_acked: c[:bytes_acked],
+        retransmissions: c[:retransmissions],
+        pending: c[:pending],
+        pending_bytes: c[:pending_bytes],
+        peak_pending: c[:peak_pending],
+        ack_idle: c[:ack_idle],
+        ack_samples: samples.size,
+        ack_min: samples.first?,
+        ack_median: percentile(samples, 0.50),
+        ack_p95: percentile(samples, 0.95),
+        ack_max: samples.last?,
+        duplicate_acks: c[:duplicate_acks],
+      )
     end
 
     private def percentile(sorted : Array(Time::Span), fraction : Float64) : Time::Span?
@@ -320,6 +344,14 @@ module KrikriAwsSsm
       select
       when @room.send(nil)
       else
+      end
+      @waiter_mutex.synchronize do
+        @waiters.each do |waiter|
+          select
+          when waiter.send(nil)
+          else
+          end
+        end
       end
     end
 

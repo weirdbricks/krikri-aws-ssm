@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Every writer blocked on the send window wakes when room frees or the session
+  closes, instead of one per acknowledgement with the rest waiting up to 100ms
+  (16 blocked writers: worst wake 95ms -> 0.03ms). `Reliability#stats` sorts
+  its RTT samples outside the lock.
 - The websocket reader decodes frames with the new `Message.decode_owned`,
   whose payload is a slice of the frame instead of a copy; known message types,
   the digest and the message id no longer allocate either. A 1 KiB output frame
