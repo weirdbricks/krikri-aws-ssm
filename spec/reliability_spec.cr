@@ -19,6 +19,31 @@ describe KrikriAwsSsm::Chunker do
   it "rejects a non-positive chunk size" do
     assert_raises(ArgumentError) { KrikriAwsSsm::Chunker.chunks(Bytes[1], 0) }
   end
+
+  it "each_chunk yields nothing for empty input" do
+    count = 0
+    KrikriAwsSsm::Chunker.each_chunk(Bytes.empty, 4) { count += 1 }
+    assert_equal 0, count
+  end
+
+  it "each_chunk yields exact multiples and a short final chunk" do
+    sizes = [] of Int32
+    KrikriAwsSsm::Chunker.each_chunk(Bytes.new(8, 1_u8), 4) { |chunk| sizes << chunk.size }
+    assert_equal [4, 4], sizes
+    sizes.clear
+    KrikriAwsSsm::Chunker.each_chunk(Bytes.new(9, 1_u8), 4) { |chunk| sizes << chunk.size }
+    assert_equal [4, 4, 1], sizes
+  end
+
+  it "each_chunk yields views in order and rejects a non-positive size" do
+    bytes = Bytes.new(5, &.to_u8)
+    got = [] of Bytes
+    KrikriAwsSsm::Chunker.each_chunk(bytes, 2) { |chunk| got << chunk }
+    assert_equal [Bytes[0, 1], Bytes[2, 3], Bytes[4]], got
+    assert_raises(ArgumentError) do
+      KrikriAwsSsm::Chunker.each_chunk(Bytes[1], 0) { }
+    end
+  end
 end
 
 describe KrikriAwsSsm::Reliability do

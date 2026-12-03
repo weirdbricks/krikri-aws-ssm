@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `Session#write`/`write_raw` stream chunks through the new
+  `Chunker.each_chunk` instead of building an array of every slice first, and
+  the lone-LF check no longer allocates: chunking a 13 MB write now allocates
+  nothing (was ~1.1 MB). `Chunker.chunks` is unchanged.
 - Add opt-in deadline-driven retransmission
   (`Settings#retransmit_on_deadline`, default off): the retransmit fiber wakes
   at the queue head's RTO instead of polling every 100ms. Live, it recovered a

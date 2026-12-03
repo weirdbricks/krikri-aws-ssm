@@ -163,9 +163,9 @@ module KrikriAwsSsm
       raise_closed if closed?
       return if bytes.empty?
 
-      Chunker.chunks(bytes, @settings.chunk_size).each do |chunk|
+      Chunker.each_chunk(bytes, @settings.chunk_size) do |chunk|
         # The reference plugin rewrites a lone LF to CR for the pty.
-        chunk = Bytes[13_u8] if chunk == Bytes[10_u8]
+        chunk = Bytes[13_u8] if chunk.size == 1 && chunk[0] == 10_u8
         await_send_room
         send_input(PayloadType::Output.value, chunk)
       end
@@ -185,7 +185,7 @@ module KrikriAwsSsm
       raise_closed if closed?
       return if bytes.empty?
 
-      Chunker.chunks(bytes, @settings.chunk_size).each do |chunk|
+      Chunker.each_chunk(bytes, @settings.chunk_size) do |chunk|
         await_send_room
         send_input(PayloadType::Output.value, chunk)
       end
