@@ -208,6 +208,12 @@ margin, not the reference plugin's `OutgoingMessageBufferCapacity`. A
 wall time: client CPU is not the bottleneck. A 4 MiB download runs at
 ~770 KiB/s, paced by the agent.
 
+The 50ms RTO floor is configurable (`Settings#min_retransmission_timeout`).
+At the 72 KiB default, interleaved runs with floors of 50/80/100/150ms gave
+7-10/0-7/0-4/0-1 spurious retransmissions per 4 MiB upload, but median wall
+times (7.21/6.55/5.97/7.00 s) were dominated by RTT variation on the day, so
+the default floor is unchanged.
+
 - `TCP_NODELAY` is still set (Go's `net` package, and therefore the reference
   plugin, disables Nagle by default; Crystal's `TCPSocket` does not). Measured
   at a 64 KiB window, on/off made no difference (5.5 s vs 5.9 s); it is not the

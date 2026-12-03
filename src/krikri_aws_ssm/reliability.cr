@@ -82,12 +82,17 @@ module KrikriAwsSsm
     getter rtt_variation : Time::Span
 
     def initialize(@max_attempts : Int32 = DEFAULT_MAX_ATTEMPTS,
-                   @now : Proc(Time::Instant) = -> { Time.instant })
+                   @now : Proc(Time::Instant) = -> { Time.instant },
+                   min_retransmission_timeout : Time::Span = MIN_RTO)
+      unless min_retransmission_timeout > Time::Span.zero && min_retransmission_timeout <= MAX_RTO
+        raise ArgumentError.new("min_retransmission_timeout must be in (0, #{MAX_RTO}]")
+      end
+      @min_rto = min_retransmission_timeout
       @queue = Deque(Pending).new
       @mutex = Mutex.new
       @srtt = INITIAL_SRTT
       @rtt_variation = Time::Span.zero
-      @retransmission_timeout = INITIAL_RTO
+      @retransmission_timeout = Math.max(INITIAL_RTO, @min_rto)
       @started_at = @now.call
       @messages_sent = 0_i64
       @bytes_sent = 0_i64
@@ -291,7 +296,7 @@ module KrikriAwsSsm
       @rtt_variation = @rtt_variation * (1 - RTT_BETA) + difference * RTT_BETA
       @srtt = @srtt * (1 - RTT_ALPHA) + rtt * RTT_ALPHA
       rto = @srtt + Math.max(CLOCK_GRANULARITY, @rtt_variation * 4)
-      @retransmission_timeout = rto.clamp(MIN_RTO, MAX_RTO)
+      @retransmission_timeout = rto.clamp(@min_rto, MAX_RTO)
     end
   end
 

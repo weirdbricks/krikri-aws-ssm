@@ -7,6 +7,25 @@ describe KrikriAwsSsm::Settings do
     assert_equal 72_i64 * 1024, KrikriAwsSsm::Settings.new("i-0123456789").send_window_bytes
   end
 
+  it "defaults the retransmission floor to Reliability::MIN_RTO" do
+    assert_equal KrikriAwsSsm::Reliability::MIN_RTO,
+      KrikriAwsSsm::Settings.new("i-0123456789").min_retransmission_timeout
+  end
+
+  it "accepts a retransmission floor up to Reliability::MAX_RTO" do
+    settings = KrikriAwsSsm::Settings.new("i-0123456789",
+      min_retransmission_timeout: KrikriAwsSsm::Reliability::MAX_RTO)
+    assert_equal 1.second, settings.min_retransmission_timeout
+  end
+
+  it "rejects a non-positive or too large retransmission floor" do
+    [Time::Span.zero, -1.millisecond, 1001.milliseconds].each do |floor|
+      assert_raises(KrikriAwsSsm::ConfigurationError) do
+        KrikriAwsSsm::Settings.new("i-0123456789", min_retransmission_timeout: floor)
+      end
+    end
+  end
+
   it "never reveals credentials from to_s or inspect" do
     settings = KrikriAwsSsm::Settings.new("i-0123456789",
       credentials: KrikriAwsSsm::Credentials.new("AKIDEXAMPLE", "super-secret", "session-token"))

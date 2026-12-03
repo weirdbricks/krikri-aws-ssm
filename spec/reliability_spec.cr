@@ -86,6 +86,63 @@ describe KrikriAwsSsm::Reliability do
     assert_equal 1.second, reliability.retransmission_timeout
   end
 
+  it "holds the RTO at a configured floor after fast round trips" do
+    clock = Time::Instant.new(0_i64, 0_i32)
+    reliability = KrikriAwsSsm::Reliability.new(now: -> { clock },
+      min_retransmission_timeout: 150.milliseconds)
+    assert_equal 200.milliseconds, reliability.retransmission_timeout
+    60.times do
+      fast = reliability.allocate
+      reliability.track(fast, Bytes[1])
+      clock += 20.milliseconds
+      reliability.acknowledge(fast)
+    end
+    assert_equal 150.milliseconds, reliability.retransmission_timeout
+
+    # The default floor would have clamped the same samples to 50ms.
+    default_clock = Time::Instant.new(0_i64, 0_i32)
+    default = KrikriAwsSsm::Reliability.new(now: -> { default_clock })
+    60.times do
+      fast = default.allocate
+      default.track(fast, Bytes[1])
+      default_clock += 20.milliseconds
+      default.acknowledge(fast)
+    end
+    assert_equal 50.milliseconds, default.retransmission_timeout
+  end
+
+  it "does not retransmit before the configured floor elapses" do
+    clock = Time::Instant.new(0_i64, 0_i32)
+    reliability = KrikriAwsSsm::Reliability.new(now: -> { clock },
+      min_retransmission_timeout: 150.milliseconds)
+    20.times do
+      fast = reliability.allocate
+      reliability.track(fast, Bytes[1])
+      clock += 20.milliseconds
+      reliability.acknowledge(fast)
+    end
+    sequence = reliability.allocate
+    reliability.track(sequence, Bytes[9])
+
+    clock += 100.milliseconds
+    assert_nil reliability.retransmission
+    clock += 51.milliseconds
+    assert_equal Bytes[9], reliability.retransmission
+  end
+
+  it "raises the initial RTO to a floor above 200ms" do
+    reliability = KrikriAwsSsm::Reliability.new(min_retransmission_timeout: 300.milliseconds)
+    assert_equal 300.milliseconds, reliability.retransmission_timeout
+  end
+
+  it "rejects a retransmission floor outside 0..MAX_RTO" do
+    [Time::Span.zero, -1.millisecond, 1001.milliseconds].each do |floor|
+      assert_raises(ArgumentError) do
+        KrikriAwsSsm::Reliability.new(min_retransmission_timeout: floor)
+      end
+    end
+  end
+
   it "keeps every unacknowledged message instead of dropping the oldest" do
     reliability = KrikriAwsSsm::Reliability.new
     capacity = KrikriAwsSsm::Reliability::OUTGOING_BUFFER_CAPACITY

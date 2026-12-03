@@ -80,7 +80,6 @@ module KrikriAwsSsm
     @output_mutex = Mutex.new
     @output_finished = false
     @output_signal = Channel(Nil).new(1)
-    @reliability = Reliability.new
     @write_mutex = Mutex.new
     @send_mutex = Mutex.new
     @state_mutex = Mutex.new
@@ -121,6 +120,7 @@ module KrikriAwsSsm
     def initialize(@settings : Settings, @client : Client, @info : SessionInfo,
                    @kms : Kms? = nil)
       @session_id = @info.session_id
+      @reliability = Reliability.new(min_retransmission_timeout: @settings.min_retransmission_timeout)
       @client_id = UUID.random.to_s
       # Buffered-but-undelivered frames hold full payload copies and are acked
       # (so the agent gets no backpressure); meter them like unread output.

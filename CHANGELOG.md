@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `Settings#min_retransmission_timeout` (default 50ms, unchanged) to set
+  the RTO floor. A live A/B at 50-150ms cut spurious retransmissions but showed
+  no clear wall-time gain; see `docs/protocol.md`.
 - Raise the default `Settings#send_window_bytes` from 64 KiB to 72 KiB. A live
   sweep (agent 3.3.5828.0, ~60ms RTT) showed ~7% faster sustained uploads with
   no real message loss; loss begins at about 72-75 frames in flight (80-88

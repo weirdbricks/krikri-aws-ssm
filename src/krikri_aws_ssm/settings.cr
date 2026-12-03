@@ -1,4 +1,5 @@
 require "./credentials"
+require "./reliability"
 
 module KrikriAwsSsm
   # Everything `Client` and `Session` need to talk to SSM.
@@ -47,6 +48,9 @@ module KrikriAwsSsm
     # Unacknowledged encoded bytes a writer may have in flight before it
     # waits for acknowledgements.
     property send_window_bytes : Int64
+    # Lower bound of the retransmission timeout. Raise it to stop spurious
+    # retransmissions on a high-latency link.
+    property min_retransmission_timeout : Time::Span
     # Bytes of unread output buffered before the session is closed.
     property output_buffer_limit : Int64
     # Disable Nagle on the data-channel socket. Only turn this off to measure
@@ -68,12 +72,17 @@ module KrikriAwsSsm
                    @idle_timeout : Time::Span = DEFAULT_IDLE_TIMEOUT,
                    @send_window_bytes : Int64 = DEFAULT_SEND_WINDOW_BYTES,
                    @output_buffer_limit : Int64 = DEFAULT_OUTPUT_BUFFER_LIMIT,
-                   @tcp_nodelay : Bool = true)
+                   @tcp_nodelay : Bool = true,
+                   @min_retransmission_timeout : Time::Span = Reliability::MIN_RTO)
       raise ConfigurationError.new("target must not be empty") if @target.empty?
       raise ConfigurationError.new("region must not be empty") if @region.empty?
       raise ConfigurationError.new("chunk_size must be positive") unless @chunk_size > 0
       unless @send_window_bytes > 0
         raise ConfigurationError.new("send_window_bytes must be positive")
+      end
+      unless @min_retransmission_timeout > Time::Span.zero &&
+             @min_retransmission_timeout <= Reliability::MAX_RTO
+        raise ConfigurationError.new("min_retransmission_timeout must be positive and at most #{Reliability::MAX_RTO}")
       end
       unless @output_buffer_limit > 0
         raise ConfigurationError.new("output_buffer_limit must be positive")

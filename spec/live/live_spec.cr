@@ -31,6 +31,11 @@ module LiveSpecData
     if bytes = ENV["SSM_LIVE_SEND_WINDOW_BYTES"]?.try(&.to_i64?)
       settings.send_window_bytes = bytes
     end
+    # Retransmission-timeout floor in milliseconds, to test whether a higher
+    # floor removes spurious retransmissions at high RTT.
+    if millis = ENV["SSM_LIVE_MIN_RTO_MS"]?.try(&.to_i64?)
+      settings.min_retransmission_timeout = millis.milliseconds
+    end
     # A session document other than the account default, e.g. one without
     # kmsKeyId for an unencrypted A/B against a KMS-mandated default.
     if document = ENV["SSM_LIVE_DOCUMENT"]?.presence
