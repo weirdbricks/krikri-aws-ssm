@@ -89,6 +89,13 @@ and only reports by default; `SSM_LIVE_MIN_DOWNLOAD_KIBPS` adds a floor.
 `SSM_LIVE_DOCUMENT` names a session document other than the account default,
 for example one without `kmsKeyId` for an unencrypted A/B.
 
+Bulk transfers: the agent limits messages per second, not bytes, so a caller
+moving large payloads should opt into big frames (`chunk_size = 16384`,
+`send_window_bytes = 262144`, `retransmit_on_deadline = true`,
+`min_retransmission_timeout = 10.milliseconds`) and write in large batches;
+measured ~2x over a home uplink and ~30x in-region (see `docs/protocol.md`,
+Throughput). The defaults stay reference-compatible.
+
 Downstream tests drive sessions in-process through the fake gateway/agent
 harness: `require "krikri-aws-ssm/testing"`. `FakeAgent::Options#shell_env`
 merges extra variables into the agent's pty shell (a stub `sudo`, a PATH), and

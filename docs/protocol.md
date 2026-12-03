@@ -214,6 +214,34 @@ At the 72 KiB default, interleaved runs with floors of 50/80/100/150ms gave
 times (7.21/6.55/5.97/7.00 s) were dominated by RTT variation on the day, so
 the default floor is unchanged.
 
+### Bulk transfers: frame size, not window, is the lever
+
+Measured 2026-12-02 (agent 3.3.5828.0, KMS sessions, incompressible payload,
+interleaved medians): the agent/service side accepts roughly 1,000-1,500
+`input_stream_data` frames per second, with an initial burst, regardless of
+their size. With the 1024-byte reference chunk the client is therefore
+message-rate bound; the agent accepted 2-32 KiB frames and every transfer
+verified byte-for-byte.
+
+| Client | Chunk / window | Retransmit | Time |
+|---|---|---|---:|
+| Home uplink (~60ms RTT, 15.9 Mbit/s), 4 MiB | 1 KiB / 72 KiB | polling | 5.92 s |
+| same | 16 KiB / 256 KiB | polling | 2.69 s |
+| same | 16 KiB / 256 KiB | deadline, 10ms floor | 2.82 s |
+| Same-region EC2 (~4ms RTT), 4 MiB | 1 KiB / 72 KiB | polling | 10.3 s |
+| same | 1 KiB / 72 KiB | deadline, 10ms floor | 3.7 s |
+| same, 16 MiB | 16 KiB / 256 KiB | deadline, 10ms floor | 1.20-1.27 s |
+
+At low RTT the default loses frames at any window (the message-rate limit,
+not the in-flight count), and every loss waits for a 50-100ms timer against a
+4ms round trip; deadline retransmission with a 10ms floor recovers at the RTT
+instead. The defaults stay reference-compatible (1024-byte chunks, 72 KiB,
+polling, 50ms); a caller moving bulk data opts in with
+`chunk_size = 16384`, `send_window_bytes = 256 KiB`,
+`retransmit_on_deadline = true`, `min_retransmission_timeout = 10.milliseconds`
+and writes in large batches so frames fill. Only one agent version has been
+measured; a caller should keep a way back to the defaults.
+
 `Settings#retransmit_on_deadline` (off by default) replaces the 100ms
 retransmit scan with a wakeup at the head's deadline (`sent_at + RTO`); it is
 still head-only, one frame per RTO. Live medians (3 runs each):

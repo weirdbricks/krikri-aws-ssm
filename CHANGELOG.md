@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-02)
 
+- Document bulk-transfer settings: the agent limits frames per second, so
+  16 KiB chunks with a 256 KiB window and deadline retransmission (10ms floor)
+  move data ~2x faster over a home uplink and ~30x in-region. Defaults are
+  unchanged (reference-compatible); callers opt in.
 - Outbound frames write the payload digest and message id in place, and the
   acknowledgement JSON is built directly: an ack frame drops from ~1,600 B to
   ~1,000 B allocated. Wire bytes are unchanged (golden-byte specs).
