@@ -264,10 +264,13 @@ floor, 3-11 at 100ms) for no wall-time change, so polling stays the default.
 - Write coalescing is not a lever: `OpenSSL::SSL::Socket` is already buffered
   and the websocket protocol flushes at the end of every frame, so a `wss`
   frame reaches `SSL_write` as one write.
-- Larger chunks do not help: `aws-ssm-bridge`'s published wire notes report
-  8 KiB and 32 KiB chunks accepted by a live agent (3.3.3572.0) and performing
-  identically. The 1024-byte default is kept for interoperability and is
-  configurable through `Settings#chunk_size`.
+- Chunk size: the 1024-byte default (the reference plugin's) is kept for
+  interoperability, but it is the bulk-transfer bottleneck: the agent limits
+  frames per second, so larger frames carry more data per message (see "Bulk
+  transfers" above). `aws-ssm-bridge`'s earlier note that 8 KiB and 32 KiB
+  chunks "perform identically" did not hold in our measurements, where the
+  frames were filled by large writes. Configurable through
+  `Settings#chunk_size`.
 - Unread output never blocks the websocket reader. A bounded queue stopped
   acknowledgement processing whenever output was not drained (and deadlocked
   an upload whose writer waited for acks). Output is buffered in a growable
