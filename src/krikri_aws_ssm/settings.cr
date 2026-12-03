@@ -12,10 +12,11 @@ module KrikriAwsSsm
     DEFAULT_PING_INTERVAL = 30.seconds
     DEFAULT_IDLE_TIMEOUT  = 120.seconds
     # Unacknowledged payload bytes a writer may have in flight. Measured on a
-    # live agent (3.3.5828.0): keeping the window at 64 KiB sustains ~1 MiB/s,
-    # while a 10,000-message burst overruns the agent's receive path, the
-    # service drops messages, and recovery collapses to ~25 KiB/s.
-    DEFAULT_SEND_WINDOW_BYTES = 64_i64 * 1024
+    # live agent (3.3.5828.0): 72 KiB sustains ~0.9 MiB/s with no real loss,
+    # 80-88 KiB starts losing messages (about 72-75 frames in flight), and a
+    # 10,000-message burst overruns the agent's receive path so recovery
+    # collapses to ~25 KiB/s. 72 KiB keeps ~10 frames below that edge.
+    DEFAULT_SEND_WINDOW_BYTES = 72_i64 * 1024
     # Output kept for a caller that is not reading. The websocket reader never
     # blocks on it (that would stop acknowledgement processing and deadlock an
     # upload), so an unread stream is capped and closes the session with

@@ -136,7 +136,7 @@ send window above and never by blocking this reader.
   (`ResendMaxAttempt`). Jacobson/Karels uses the plugin's 1s cap
   (`MaxTransmissionTimeout`); the 50ms floor is the bridge's, not the
   plugin's (the plugin floors only at `ClockGranularity`, 10ms).
-- Send window: a writer waits for acknowledgements once 64 KiB of encoded
+- Send window: a writer waits for acknowledgements once 72 KiB of encoded
   frames are unacknowledged (`Settings#send_window_bytes`; measured, see the
   Throughput section). The reference plugin instead bounds by
   `OutgoingMessageBufferCapacity` and drops the oldest unacknowledged entry
@@ -174,16 +174,39 @@ KMS-encrypted session, ~60ms RTT), uploading the base64 of a 4 MiB payload
 | 10,000 messages / 16 MB (reference buffer depth) | 199.1 s | 27 KiB/s | 1,816 |
 | 256 messages (~280 KB) | 27.4 s | 204 KiB/s | 257 |
 | 128 messages (~140 KB) | 11.4 s | 490 KiB/s | 97 |
-| 64 KiB (`Settings#send_window_bytes` default) | 5.8 s | 939 KiB/s | 0 |
+| 64 KiB (previous default) | 5.8 s | 939 KiB/s | 0 |
 | 48 messages (~53 KB) | 7.2 s | 776 KiB/s | 1 |
 
 With the big window the first ~3.8 MB is accepted at ~1,300 messages/s, then
 the service starts dropping and the remaining backlog drains at ~10 messages/s
-(one per retransmit scan) - the ~30 KiB/s collapse from issue #1692. A window
-of 64 KiB of encoded frames keeps every message inside the agent's receive
-path and sustains ~0.9 MiB/s; the send-window default is therefore
-`Settings#send_window_bytes = 64 KiB`, not the reference plugin's
-`OutgoingMessageBufferCapacity`.
+(one per retransmit scan) - the ~30 KiB/s collapse from issue #1692.
+
+A finer interleaved sweep on the same instance type and agent version
+(2026-12-02, ~60ms RTT, 3 measured runs per row after a discarded warm-up;
+"lost" is retransmissions minus `duplicate_acks`, i.e. real loss):
+
+| Window | Session | Median wall | Peak frames in flight | Lost per run |
+|---|---|---:|---:|---|
+| 64 KiB | KMS | 6.46 s | 58 | 0, 0, 0 |
+| 64 KiB | plain | 6.34 s | 59 | 0, 0, 0 |
+| 72 KiB | KMS | 5.99 s | 65 | 0, 0, 0 |
+| 80 KiB | KMS | 5.04-5.52 s | 72 | 0 in all 6 |
+| 80 KiB | plain | 6.62 s | 74 | 0, 17, 19 |
+| 88 KiB | KMS | 7.07 s | 79 | 27, 27, 26 |
+| 88 KiB | plain | 8.18 s | 81 | 27, 35, 35 |
+| 96 KiB | KMS | 8.50 s | 86 | ~45 |
+| 128 KiB | KMS | ~13.4 s | 115 | ~90 |
+
+Loss starts at about 72-75 frames in flight whatever the encryption, which
+suggests a frame-count limit in the agent or service rather than a byte
+limit; this is observed behaviour, not a pinned constant. Below the edge every
+retransmission was spurious (matched by a duplicate ack), caused by the 50ms
+RTO floor against a ~60ms RTT. The send-window default is therefore
+`Settings#send_window_bytes = 72 KiB` (~65 frames), which keeps ~10 frames of
+margin, not the reference plugin's `OutgoingMessageBufferCapacity`. A
+`--release` build cut client CPU 3-4x (to ~5% of a core) without changing
+wall time: client CPU is not the bottleneck. A 4 MiB download runs at
+~770 KiB/s, paced by the agent.
 
 - `TCP_NODELAY` is still set (Go's `net` package, and therefore the reference
   plugin, disables Nagle by default; Crystal's `TCPSocket` does not). Measured
@@ -268,7 +291,7 @@ Pinned by the protocol and session specs:
 - Ack `Flags = SYN | FIN`, sequence 0, and the payload JSON shape.
 - Timer defaults from `src/config/config.go`.
 - `Size` (payload 3): acknowledged and ignored (decision above).
-- Send window of 64 KiB in flight (measured; issue #1692), the ack-stall
+- Send window of 72 KiB in flight (measured; issue #1692), the ack-stall
   close, Karn's algorithm for RTT samples (a labeled divergence),
   `TCP_NODELAY`, and a growable output queue that never blocks the reader.
 - Handshake request/response/complete JSON shapes, including `ActionResult:

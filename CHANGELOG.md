@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Raise the default `Settings#send_window_bytes` from 64 KiB to 72 KiB. A live
+  sweep (agent 3.3.5828.0, ~60ms RTT) showed ~7% faster sustained uploads with
+  no real message loss; loss begins at about 72-75 frames in flight (80-88
+  KiB), so 72 KiB (~65 frames) keeps a margin. See `docs/protocol.md`.
 - Add `Reliability::Stats#duplicate_acks`, the count of acknowledgements
   received for a sequence that was not pending. Read alongside
   `retransmissions`, it helps tell spurious retransmissions from real message
