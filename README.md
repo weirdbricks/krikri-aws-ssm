@@ -84,7 +84,10 @@ fails below `SSM_LIVE_MIN_KIBPS` (64 KiB/s by default), printing
 `Session#stats`: message and ack rates, peak pending, retransmissions and
 round-trip percentiles. `SSM_LIVE_NO_NAGLE=1` and
 `SSM_LIVE_SEND_WINDOW_BYTES=16777216` rerun it with the pre-0.2.2 transport and
-send window for an A/B.
+send window for an A/B. A sustained-download test moves the same amount back
+and only reports by default; `SSM_LIVE_MIN_DOWNLOAD_KIBPS` adds a floor.
+`SSM_LIVE_DOCUMENT` names a session document other than the account default,
+for example one without `kmsKeyId` for an unencrypted A/B.
 
 Downstream tests drive sessions in-process through the fake gateway/agent
 harness: `require "krikri-aws-ssm/testing"`. `FakeAgent::Options#shell_env`

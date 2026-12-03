@@ -31,6 +31,11 @@ module LiveSpecData
     if bytes = ENV["SSM_LIVE_SEND_WINDOW_BYTES"]?.try(&.to_i64?)
       settings.send_window_bytes = bytes
     end
+    # A session document other than the account default, e.g. one without
+    # kmsKeyId for an unencrypted A/B against a KMS-mandated default.
+    if document = ENV["SSM_LIVE_DOCUMENT"]?.presence
+      settings.document = document
+    end
     settings
   end
 
@@ -44,19 +49,43 @@ module LiveSpecData
     read_until(session, /#{end_marker}:(-?\d+)/, timeout, begin_marker)
   end
 
+  # Bytes of already-scanned output re-examined on each read so a match that
+  # straddles two reads is still found. This assumes any match (marker plus
+  # exit code, or a ready marker) is far shorter than this; do not use a
+  # pattern that can match more than OVERLAP bytes.
+  OVERLAP = 256
+
+  # Output chunks (session reads) consumed by read_until since the process
+  # started; diagnostic, lets a test report how many messages a phase took.
+  class_property chunks_read : Int64 = 0_i64
+
+  # Whether *pattern* matches in *buffer*, looking only at the bytes appended
+  # since *scanned* (the buffer size at the previous call) plus up to OVERLAP
+  # bytes before that. Any match that lies wholly in the older region would
+  # have been reported by an earlier call. Only the window is turned into a
+  # String, never the whole buffer; scrub guards against a window that begins
+  # or ends inside a multibyte character.
+  def self.match_tail?(buffer : IO::Memory, scanned : Int32, pattern : Regex) : Bool
+    start = Math.max(scanned - OVERLAP, 0)
+    window = String.new(buffer.to_slice[start, buffer.size - start]).scrub
+    !pattern.match(window).nil?
+  end
+
   def self.read_until(session : KrikriAwsSsm::Session, pattern : Regex,
                       timeout : Time::Span = 60.seconds, begin_marker : String? = nil) : String
     buffer = IO::Memory.new
     deadline = Time.instant + timeout
+    scanned = 0
     loop do
-      text = buffer.to_s
-      break if text =~ pattern
+      break if match_tail?(buffer, scanned, pattern)
+      scanned = buffer.size.to_i32
       remaining = deadline - Time.instant
-      raise "timed out waiting for #{pattern} in #{text.inspect}" if remaining <= Time::Span.zero
+      raise "timed out waiting for #{pattern} in #{buffer.to_s.inspect}" if remaining <= Time::Span.zero
       output = read_with_timeout(session, remaining)
       if output.nil?
-        raise "session closed before #{pattern} (#{session.close_reason}, #{session.error}): #{text.inspect}"
+        raise "session closed before #{pattern} (#{session.close_reason}, #{session.error}): #{buffer.to_s.inspect}"
       end
+      self.chunks_read += 1
       buffer << String.new(output.bytes).gsub('\r', "")
     end
     text = buffer.to_s
@@ -98,10 +127,12 @@ module LiveSpecData
     messages = after.messages_sent - before.messages_sent
     acks = after.acks - before.acks
     retransmissions = after.retransmissions - before.retransmissions
+    duplicate_acks = after.duplicate_acks - before.duplicate_acks
     puts "#{label}: #{bytes} bytes in #{seconds.round(2)}s (#{kib.round(1)} KiB/s), " \
          "#{messages} messages (#{(seconds > 0 ? messages / seconds : 0.0).round(1)}/s), " \
          "acks=#{acks} (#{(seconds > 0 ? acks / seconds : 0.0).round(1)}/s), " \
-         "retransmissions=#{retransmissions}, session_peak_pending=#{after.peak_pending}, " \
+         "retransmissions=#{retransmissions} duplicate_acks=#{duplicate_acks}, " \
+         "session_peak_pending=#{after.peak_pending}, " \
          "rtt median=#{format_span(after.ack_median)} p95=#{format_span(after.ack_p95)}"
   end
 
@@ -157,12 +188,21 @@ describe "live SSM" do
       expected = Digest::MD5.hexdigest(payload)
       assert_includes upload, expected
       LiveSpecData.report("live 1MiB upload", before, session.stats, wrapped, elapsed)
+      up_seconds = elapsed.total_seconds
+      puts "live upload throughput: payload #{(payload.size / up_seconds / 1024).round(1)} KiB/s, " \
+           "wire #{(wrapped / up_seconds / 1024).round(1)} KiB/s"
 
+      # Timed independently of the upload: starts at the write, stops when the
+      # download marker is read.
       download_marker = "__KRIKRI_DOWN_#{Random.rand(1_000_000)}__"
+      down_started = Time.instant
       session.write("base64 /tmp/krikri-live.bin; printf '\\n%s\\n' #{download_marker}\r")
       download = LiveSpecData.read_until(session, /#{download_marker}/, 180.seconds)
+      down_seconds = (Time.instant - down_started).total_seconds
       assert_includes download.delete(" \t\r\n"), encoded
-      puts "live throughput: #{(payload.size * 2 / elapsed.total_seconds / 1024 / 1024).round(2)} MiB/s"
+      puts "live download throughput: payload #{(payload.size / down_seconds / 1024).round(1)} KiB/s, " \
+           "wire #{(encoded.bytesize / down_seconds / 1024).round(1)} KiB/s " \
+           "(#{encoded.bytesize} encoded bytes in #{down_seconds.round(2)}s)"
     ensure
       session.terminate
     end
@@ -223,10 +263,69 @@ describe "live SSM" do
       puts "live sustained: all #{written} bytes handed to the socket in " \
            "#{(handed_off - started).total_seconds.round(2)}s"
 
-      LiveSpecData.report("live sustained upload", before, session.stats, written, finished - started)
+      LiveSpecData.report("live sustained upload (encrypted=#{session.encryption_enabled?})",
+        before, session.stats, written, finished - started)
       sustained_kib = written / (finished - started).total_seconds / 1024
       assert sustained_kib >= floor_kib,
         "sustained upload was #{sustained_kib.round(1)} KiB/s, below the #{floor_kib} KiB/s floor"
+    ensure
+      session.terminate
+    end
+  end
+
+  # Download counterpart of the sustained upload. The remote file is generated
+  # on the target with `seq | head -c` rather than uploaded first: that is
+  # fast, keeps the upload path (and its throughput problems) out of the
+  # measurement, and every line is unique so reordered or dropped chunks change
+  # the checksum, unlike a repeated byte. Only the `base64` phase is timed.
+  # SSM_LIVE_MIN_DOWNLOAD_KIBPS optionally enforces a floor; by default the
+  # download is only reported.
+  it "sustains a multi-megabyte download" do
+    skip "set KRIKRI_SSM_LIVE=1 and SSM_TARGET" unless LiveSpecData.enabled?
+    session = KrikriAwsSsm::Session.open(LiveSpecData.settings)
+    begin
+      session.write(LiveSpecData::SETUP)
+      LiveSpecData.run(session, "true")
+
+      total = (ENV["SSM_LIVE_SUSTAINED_BYTES"]? || "4194304").to_i
+      floor_kib = ENV["SSM_LIVE_MIN_DOWNLOAD_KIBPS"]?.try(&.to_f?)
+
+      expected = IO::Memory.new
+      number = 1
+      while expected.size < total
+        expected << number << '\n'
+        number += 1
+      end
+      payload = expected.to_slice[0, total]
+      path = "/tmp/krikri-live-download.bin"
+      generated = LiveSpecData.run(session,
+        "seq 1 #{total} | head -c #{total} > #{path}; wc -c < #{path}", 120.seconds)
+      assert_match(/\b#{total}\b/, generated)
+
+      begin_marker = "__KRIKRI_DOWN_BEGIN_#{Random.rand(1_000_000)}__"
+      end_marker = "__KRIKRI_DOWN_END_#{Random.rand(1_000_000)}__"
+      chunks_before = LiveSpecData.chunks_read
+      started = Time.instant
+      session.write("printf '%s\\n' #{begin_marker}; base64 #{path}; " \
+                    "printf '\\n%s:%s\\n' #{end_marker} \"$?\"\r")
+      output = LiveSpecData.read_until(session, /#{end_marker}:(-?\d+)/, 240.seconds, begin_marker)
+      seconds = (Time.instant - started).total_seconds
+
+      body_start = begin_marker.size
+      body_end = output.rindex(end_marker) || raise "end marker missing"
+      encoded = output[body_start, body_end - body_start].delete(" \t\r\n")
+      assert_match(/#{end_marker}:0/, output)
+      received = Base64.decode(encoded)
+      assert_equal total, received.size
+      assert_equal Digest::MD5.hexdigest(payload), Digest::MD5.hexdigest(received)
+
+      kib = seconds > 0 ? encoded.bytesize / seconds / 1024 : 0.0
+      puts "live sustained download: #{encoded.bytesize} encoded bytes (#{total} payload) " \
+           "in #{seconds.round(2)}s (#{kib.round(1)} KiB/s), " \
+           "#{LiveSpecData.chunks_read - chunks_before} output chunks"
+      if floor = floor_kib
+        assert kib >= floor, "sustained download was #{kib.round(1)} KiB/s, below the #{floor} KiB/s floor"
+      end
     ensure
       session.terminate
     end
