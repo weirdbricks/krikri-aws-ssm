@@ -145,6 +145,56 @@ describe KrikriAwsSsm::Reliability do
     refute reliability.acknowledge(sequence)
   end
 
+  it "counts a duplicate ack after a normal ack" do
+    clock = Time::Instant.new(0_i64, 0_i32)
+    reliability = KrikriAwsSsm::Reliability.new(now: -> { clock })
+    sequence = reliability.allocate
+    reliability.track(sequence, Bytes[1])
+    reliability.acknowledge(sequence)
+    reliability.acknowledge(sequence)
+
+    assert_equal 1_i64, reliability.stats.duplicate_acks
+    assert_equal 1_i64, reliability.stats.acks
+  end
+
+  it "counts an ack for a sequence that was never tracked" do
+    reliability = KrikriAwsSsm::Reliability.new
+    refute reliability.acknowledge(42_i64)
+
+    assert_equal 1_i64, reliability.stats.duplicate_acks
+    assert_equal 0_i64, reliability.stats.acks
+  end
+
+  it "does not count normal acks as duplicates" do
+    clock = Time::Instant.new(0_i64, 0_i32)
+    reliability = KrikriAwsSsm::Reliability.new(now: -> { clock })
+    3.times do
+      sequence = reliability.allocate
+      reliability.track(sequence, Bytes[1])
+      reliability.acknowledge(sequence)
+    end
+
+    assert_equal 0_i64, reliability.stats.duplicate_acks
+    assert_equal 3_i64, reliability.stats.acks
+  end
+
+  it "shows a spurious retransmission as one retransmission and one duplicate ack" do
+    clock = Time::Instant.new(0_i64, 0_i32)
+    reliability = KrikriAwsSsm::Reliability.new(now: -> { clock })
+    sequence = reliability.allocate
+    reliability.track(sequence, Bytes[1])
+    clock += 300.milliseconds
+    assert reliability.retransmission
+    # The agent received both copies and acknowledges each.
+    assert reliability.acknowledge(sequence)
+    refute reliability.acknowledge(sequence)
+
+    stats = reliability.stats
+    assert_equal 1_i64, stats.retransmissions
+    assert_equal 1_i64, stats.duplicate_acks
+    assert_equal 1_i64, stats.acks
+  end
+
   it "gives up after the configured attempt count" do
     clock = Time::Instant.new(0_i64, 0_i32)
     reliability = KrikriAwsSsm::Reliability.new(1, -> { clock })

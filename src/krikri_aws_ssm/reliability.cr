@@ -35,6 +35,13 @@ module KrikriAwsSsm
     # `ack_*` spans are round-trip samples for messages acknowledged without a
     # retransmission (Karn's algorithm), so a retransmission storm shows up as
     # extra `retransmissions` rather than a bogus RTT.
+    # `duplicate_acks` counts acknowledgements received for a sequence that
+    # was not pending (already acknowledged, or never tracked). It is an
+    # observed client-side count, not a verdict: it equals the number of
+    # spurious (premature) retransmissions only if the agent acknowledges
+    # every copy it receives, and a late ack for an earlier message after a
+    # resume may also be counted. Compared with `retransmissions` it helps
+    # tell redundant resends from real message loss.
     struct Stats
       getter elapsed : Time::Span
       getter messages_sent : Int64
@@ -51,10 +58,12 @@ module KrikriAwsSsm
       getter ack_median : Time::Span?
       getter ack_p95 : Time::Span?
       getter ack_max : Time::Span?
+      getter duplicate_acks : Int64
 
       def initialize(@elapsed, @messages_sent, @bytes_sent, @acks, @bytes_acked,
                      @retransmissions, @pending, @pending_bytes, @peak_pending, @ack_idle,
-                     @ack_samples, @ack_min, @ack_median, @ack_p95, @ack_max)
+                     @ack_samples, @ack_min, @ack_median, @ack_p95, @ack_max,
+                     @duplicate_acks : Int64 = 0_i64)
       end
 
       # Acknowledgements per second since the channel was created.
@@ -86,6 +95,7 @@ module KrikriAwsSsm
       @acks = 0_i64
       @bytes_acked = 0_i64
       @retransmissions = 0_i64
+      @duplicate_acks = 0_i64
       @peak_pending = 0
       @last_ack_at = @started_at
       @samples = Array(Time::Span).new(RTT_SAMPLE_CAPACITY)
@@ -129,7 +139,8 @@ module KrikriAwsSsm
     end
 
     # Remove the acknowledged message and refresh the RTO from its round trip.
-    # Returns false for an unknown (already acknowledged) sequence.
+    # Returns false for an unknown (already acknowledged) sequence, which is
+    # counted in `Stats#duplicate_acks`.
     def acknowledge(sequence : Int64) : Bool
       acked = @mutex.synchronize do
         # The agent acknowledges in order, so the common case is the head.
@@ -156,6 +167,7 @@ module KrikriAwsSsm
           @pending_bytes -= pending.bytes.size
           true
         else
+          @duplicate_acks += 1
           false
         end
       end
@@ -245,6 +257,7 @@ module KrikriAwsSsm
           ack_median: percentile(sorted, 0.50),
           ack_p95: percentile(sorted, 0.95),
           ack_max: sorted.last?,
+          duplicate_acks: @duplicate_acks,
         )
       end
     end

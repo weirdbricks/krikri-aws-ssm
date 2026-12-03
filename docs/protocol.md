@@ -158,6 +158,13 @@ but the agent's input path: a burst larger than it can absorb is dropped by
 the service, and because only the queue head is retransmitted, recovery costs
 one round trip per lost message.
 
+When tuning the window, `Stats#duplicate_acks` (acknowledgements for a
+sequence no longer pending) separates spurious retransmissions from loss: a
+retransmission count that is matched by duplicate acks means the original
+copy arrived and was acknowledged too, while retransmissions without them
+point to real loss. This holds only if the agent acknowledges every copy it
+receives; treat it as an observed client-side count.
+
 Measured on a live t3a.micro (Amazon Linux 2023, agent 3.3.5828.0,
 KMS-encrypted session, ~60ms RTT), uploading the base64 of a 4 MiB payload
 (5.59 MB, 5,593 messages):

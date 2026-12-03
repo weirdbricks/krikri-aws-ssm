@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add `Reliability::Stats#duplicate_acks`, the count of acknowledgements
+  received for a sequence that was not pending. Read alongside
+  `retransmissions`, it helps tell spurious retransmissions from real message
+  loss when tuning the send window. The new constructor argument is optional
+  and defaults to 0.
+
 ## 1.0.2 (2026-11-23)
 
 - Parse STS Query-protocol responses with `krikri-xml` instead of Crystal's
