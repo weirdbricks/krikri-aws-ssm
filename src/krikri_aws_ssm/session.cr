@@ -68,8 +68,31 @@ module KrikriAwsSsm
       @state_mutex.synchronize { @error }
     end
 
+    # The session type the agent asked for (`Port`, `Standard_Stream`, ...),
+    # recorded from its `SessionType` handshake action.
     def session_type : String?
       @state_mutex.synchronize { @session_type }
+    end
+
+    # The `Properties` object of the agent's `SessionType` handshake action:
+    # for a port session the document's parameters as the service relayed them
+    # (`portNumber`, `localPortNumber`, `type`).
+    def session_properties : JSON::Any?
+      @state_mutex.synchronize { @session_properties }
+    end
+
+    # The agent's version, from its `HandshakeRequest`. Port forwarding gates
+    # smux keepalive and TCP multiplexing on it.
+    def agent_version : String?
+      @state_mutex.synchronize { @agent_version }
+    end
+
+    # Registers the handler for inbound `Flag` payloads (payload type 10).
+    # Only a port-forwarding session receives them: the agent reports a failed
+    # dial to the destination port as a `ConnectToPortError` flag. The handler
+    # runs on the data-channel reader, so it must not block.
+    def on_flag(&block : UInt32 ->) : Nil
+      @state_mutex.synchronize { @flag_handler = block }
     end
 
     # Output is handed to `read?` through a growable queue, never a bounded
@@ -99,6 +122,9 @@ module KrikriAwsSsm
     @channel_output : String?
     @error : Exception?
     @session_type : String?
+    @session_properties : JSON::Any?
+    @agent_version : String?
+    @flag_handler : Proc(UInt32, Nil)?
     # Last *progress* (a delivery or a client message actually acknowledged),
     # not the last inbound byte: a chatty peer can fill the reader forever
     # while the sequencer is wedged, and acking duplicates or unknown
@@ -638,9 +664,20 @@ module KrikriAwsSsm
         @state_mutex.synchronize { @channel_output = text }
       when PayloadType::EncChallengeRequest.value
         handle_encryption_challenge(message, generation)
+      when PayloadType::Flag.value
+        handle_flag(message.payload)
       else
-        # Size, Parameter and Flag are not exposed by this byte-stream API.
+        # Size and Parameter are not exposed by this byte-stream API.
       end
+    end
+
+    # A `Flag` payload is a big-endian uint32. Only a caller that registered
+    # `on_flag` sees it; a byte-stream session has no use for the agent's
+    # terminal control flags and ignores them.
+    private def handle_flag(payload : Bytes) : Nil
+      handler = @state_mutex.synchronize { @flag_handler }
+      return unless handler && payload.size == 4
+      handler.call(IO::ByteFormat::BigEndian.decode(UInt32, payload))
     end
 
     # Payload types 1, 11 and 12 are AES-GCM encrypted when KMS is on; the
@@ -750,6 +787,7 @@ module KrikriAwsSsm
 
     private def handle_handshake_request(message : Message, generation : Int32) : Nil
       request = Handshake::HandshakeRequestPayload.from_json(String.new(message.payload))
+      @state_mutex.synchronize { @agent_version = request.agent_version }
       processed = [] of Handshake::ProcessedClientAction
       errors = [] of String
       kms_error : HandshakeFailed? = nil
@@ -833,10 +871,16 @@ module KrikriAwsSsm
       case request.session_type
       when SessionType::STANDARD_STREAM, SessionType::INTERACTIVE_COMMANDS,
            SessionType::NON_INTERACTIVE_COMMANDS
-        @state_mutex.synchronize { @session_type = SessionType::STANDARD_STREAM }
+        @state_mutex.synchronize do
+          @session_type = SessionType::STANDARD_STREAM
+          @session_properties = request.properties
+        end
         true
       when SessionType::PORT
-        @state_mutex.synchronize { @session_type = request.session_type }
+        @state_mutex.synchronize do
+          @session_type = request.session_type
+          @session_properties = request.properties
+        end
         true
       else
         false

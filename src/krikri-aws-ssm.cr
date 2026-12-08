@@ -21,6 +21,8 @@ require "./krikri_aws_ssm/chunker"
 require "./krikri_aws_ssm/reliability"
 require "./krikri_aws_ssm/handshake"
 require "./krikri_aws_ssm/session"
+require "./krikri_aws_ssm/smux"
+require "./krikri_aws_ssm/port_forwarding"
 
 module KrikriAwsSsm
   VERSION = {{ `shards version "#{__DIR__}"`.chomp.stringify }}

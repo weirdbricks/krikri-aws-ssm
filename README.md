@@ -24,6 +24,9 @@ permissions.
   provider fail with a clear error rather than guessing. A credential refresh
   prompts again (a deliberate divergence: botocore refuses to refresh MFA
   credentials).
+- Port forwarding: one `AWS-StartPortForwardingSession` session multiplexed with
+  smux (protocol version 1), where each `open_stream` is a TCP connection the
+  agent dials on the target. See `docs/port-forwarding.md`.
 
 It is a byte-stream session library: the Ansible-shaped shell protocol, file
 transfer and error text live in krikri, not here.
@@ -32,7 +35,10 @@ transfer and error text live in krikri, not here.
 
 - The AWS CLI and `session-manager-plugin` (by design).
 - S3 file staging (krikri moves bytes through the session itself).
-- Port forwarding / smux, `AWS-StartSSHSession`, Windows sessions.
+- `AWS-StartSSHSession` (the ssh transport wraps this shard's byte stream in
+  krikri instead) and Windows sessions.
+- `AWS-StartPortForwardingSessionToRemoteHost` (forwarding to a host *behind*
+  the target): only the target's own port is implemented.
 
 ## Requirements and permissions
 
@@ -61,6 +67,24 @@ end
 session.terminate
 ```
 
+Port forwarding:
+
+```crystal
+settings = KrikriAwsSsm::PortForwardingSettings.new("i-0123456789abcdef0", 873,
+  region: "us-east-2")
+
+session = KrikriAwsSsm::PortForwardingSession.open(settings)
+stream = session.open_stream          # one TCP connection to port 873
+stream.write(request.to_slice)
+IO.copy(stream, response)             # forwarded bytes, as an IO
+stream.close
+session.terminate
+```
+
+The session is refused if the agent does not negotiate a `Port` session, and a
+destination port the agent cannot dial shows up as `session.connect_errors` plus
+`stream.refused?` (see `docs/port-forwarding.md`).
+
 See the specs for the full public API surface.
 
 ## Development
@@ -78,6 +102,12 @@ Live tests against a real SSM target are opt-in (`KRIKRI_SSM_LIVE=1`,
 CI. `terraform/` provisions the SSM-only AL2023 target, a KMS key whose
 preferences document mandates encryption, and a role to assume; destroy it
 after each validation round.
+
+Port forwarding is covered hermetically only: the smux codec, the multiplexer
+and the session type are exercised in-process against the fake gateway and
+agent. Live verification is blocked on AWS credentials - `docs/port-forwarding.md`
+has the exact commands, including the AWS CLI line whose behaviour this shard
+matches.
 
 The throughput test streams `SSM_LIVE_SUSTAINED_BYTES` (4 MiB by default) and
 fails below `SSM_LIVE_MIN_KIBPS` (64 KiB/s by default), printing

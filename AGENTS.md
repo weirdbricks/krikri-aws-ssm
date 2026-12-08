@@ -12,8 +12,9 @@ against SSM-only fleets with the equivalent of Ansible's
 `session-manager-plugin`.
 
 It is a byte-stream session library: `StartSession`/`ResumeSession`/
-`TerminateSession`, the data-channel wire protocol, KMS session encryption, and
-the AWS credential chain. The Ansible-shaped parts (marker-based shell, pty
+`TerminateSession`, the data-channel wire protocol, KMS session encryption, the
+AWS credential chain, and port forwarding (one `AWS-StartPortForwardingSession`
+session multiplexed with smux, `docs/port-forwarding.md`). The Ansible-shaped parts (marker-based shell, pty
 terminal setup, base64 file transfer, become wrappers, error text, batching)
 belong in krikri, not here. Keep the boundary strict: krikri must be able to
 consume this shard without pulling Ansible semantics into it.

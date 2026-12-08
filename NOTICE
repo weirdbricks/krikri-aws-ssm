@@ -23,10 +23,21 @@ document and implement:
   the base64 `[]byte` handshake encoding.
 - dacort/pyssm-client (Apache License 2.0) - an independent Python client,
   including base64-in-band file transfer.
+- xtaci/smux (MIT License) - the multiplexing layer AWS port forwarding runs
+  over the data channel, as vendored by `aws/session-manager-plugin`
+  (`vendor/src/github.com/xtaci/smux`) and `aws/amazon-ssm-agent` 3.3.x
+  (`vendor/github.com/xtaci/smux` v1.5.15): protocol version 1's frame layout,
+  commands, default limits, stream-id allocation and keepalive. The port-
+  forwarding behaviour (session document, handshake properties, the
+  `ConnectToPortError` flag, version gates) is read from the plugin's
+  `MuxPortForwarding` and the agent's `MuxPortSession`. No code is copied; the
+  implementation is this shard's own. See `docs/port-forwarding.md`.
 
 This project makes no clean-room claim. Per-file provenance notes are added
 when logic is transliterated rather than re-derived. The phase 1-4 codec,
 reliability (Jacobson/Karels RTO, ack rules) and handshake JSON are
 transliterated from `aws/session-manager-plugin`; the Apache License 2.0 text
 is therefore included in `LICENSE-APACHE-2.0` alongside this NOTICE, as that
-license requires.
+license requires. The smux layer (`src/krikri_aws_ssm/smux/`) re-implements a
+format published by an MIT-licensed project and carries its own per-file note;
+nothing there is copied, so no additional license text is required.

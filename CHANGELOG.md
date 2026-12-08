@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.2.0 (2026-12-08)
+
+- Add port forwarding: `PortForwardingSession` opens an
+  `AWS-StartPortForwardingSession` session whose data channel carries smux
+  (protocol version 1) frames, and each `open_stream` returns an `IO` for one
+  TCP connection the agent dials on the target. This is the session type AWS's
+  `session-manager-plugin` implements as `MuxPortForwarding`; the frame layout,
+  commands, limits and roles are pinned from `xtaci/smux` as vendored by the
+  plugin and by `amazon-ssm-agent` v1.5.15, and `NOTICE`/`docs/port-forwarding.md`
+  record that. A consumer can forward a service port instead of uploading a
+  helper binary to the target.
+- `Smux::Reader`/`Smux::Frame` are the frame codec, `Smux::Mux` the
+  multiplexer and `Smux::Stream` one forwarded stream. The mux frames over an
+  abstract `Smux::Transport`, so nothing in `smux/` knows about SSM;
+  `PortForwarding::Transport` adapts it to `Session#read?`/`write_raw`.
+  Everything a peer supplies is bounds-checked before use, including a payload
+  length refused from the header alone, control frames carrying a payload,
+  the version-2 window-update command, a SYN whose stream id belongs to the
+  receiver's own parity, and more concurrent streams than the reference's
+  accept backlog.
+- `PortForwardingSettings` defaults `client_version` to `1.2.764.0` rather than
+  the byte-stream `1.0.0`: the agent only multiplexes a port session for
+  clients newer than 1.1.70, and at `1.0.0` it would run the
+  single-connection port session and read smux frames as terminal input. It
+  sends only `portNumber`/`localPortNumber` as document parameters - the
+  service injects `type: LocalPortForwarding` into the agent's properties, and
+  a document rejects a parameter it does not declare.
+- smux keepalive is off for current agents (NOP traffic defeats the Session
+  Manager idle timeout), decided from both version gates as AWS does; it is
+  configurable for older ones.
+- A destination port the agent cannot dial arrives as a `Flag` payload with
+  `ConnectToPortError`, which carries no stream id: the session counts it
+  (`connect_errors`) and attributes it to the oldest stream with no inbound
+  data (`Stream#refused?`).
+- `Session` gains `agent_version`, `session_properties` and `on_flag`, the
+  handshake facts and the inbound `Flag` payload a port session needs. Nothing
+  about the byte-stream API changed.
+- Specs: the frame codec against hand-written bytes with ten malformed-frame
+  refusals (plus two the encoder refuses), a hermetic two-mux round trip over
+  pipes with concurrent streams, early close, flow control and keepalive, and
+  the whole session type through the in-process gateway and agent, including a
+  destination port the agent refuses. Live verification is blocked on
+  AWS credentials; `docs/port-forwarding.md` lists the commands.
+
 ## 1.1.0 (2026-12-03)
 
 - Concurrent writers can no longer overshoot the send window: the room check

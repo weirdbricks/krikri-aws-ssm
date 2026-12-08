@@ -6,6 +6,7 @@ require "../handshake"
 require "../message"
 require "../payload"
 require "../reliability"
+require "../smux"
 require "./pty"
 
 module KrikriAwsSsm::Testing
@@ -35,6 +36,14 @@ module KrikriAwsSsm::Testing
       # Overrides the EncChallengeRequest payload, so a spec can send a
       # non-object JSON body.
       property challenge_payload : String? = nil
+      # Raw JSON for the `SessionType` action's `Properties`. The service
+      # relays the document's parameters there; a port session needs
+      # `portNumber`/`localPortNumber` and the `LocalPortForwarding` type.
+      property session_properties : String? = nil
+      # Accept-order numbers (1 for the first stream) the fake agent refuses
+      # instead of serving, the way a real agent reports a dial failure
+      # (`port_mux.go`).
+      property refused_streams : Set(Int32) = Set(Int32).new
     end
 
     getter open_messages = Channel(JSON::Any).new(8)
@@ -69,6 +78,9 @@ module KrikriAwsSsm::Testing
     @encrypter : Encrypter?
     @challenge_plaintext : Bytes?
     @pty : Pty?
+    @port_transport : KrikriAwsSsm::Smux::QueueTransport?
+    @port_mux : KrikriAwsSsm::Smux::Mux?
+    @forwarding_started = false
     @process : Process?
     @pump_done : Channel(Nil)?
 
@@ -159,6 +171,8 @@ module KrikriAwsSsm::Testing
     def stop : Nil
       return if @stopped
       @stopped = true
+      @port_mux.try(&.close)
+      @port_transport.try(&.finish)
       @pty.try(&.close)
       @process.try do |process|
         process.terminate unless process.terminated?
@@ -264,15 +278,20 @@ module KrikriAwsSsm::Testing
           @encrypter = mirrored_encrypter
           send_challenge_request
         else
-          send_handshake_complete
-          start_shell
+          begin_session
         end
       when PayloadType::Output.value
         plaintext = decrypted(message.payload)
         observe(@received_input, plaintext)
-        @pty.try do |pty|
-          pty.master.write(plaintext)
-          pty.master.flush
+        if transport = @port_transport
+          # Port forwarding: the payload is smux frame bytes bound for the
+          # agent's mux, not terminal input.
+          transport.push(plaintext)
+        else
+          @pty.try do |pty|
+            pty.master.write(plaintext)
+            pty.master.flush
+          end
         end
       when PayloadType::EncChallengeResponse.value
         challenge = JSON.parse(String.new(message.payload)).as_h?.try(&.["Challenge"]?).try(&.as_s?) || ""
@@ -281,8 +300,7 @@ module KrikriAwsSsm::Testing
           @challenge_plaintext = plaintext
           @challenge_responses.send(plaintext)
         end
-        send_handshake_complete
-        start_shell
+        begin_session
       when PayloadType::Flag.value
         flag = IO::ByteFormat::BigEndian.decode(UInt32, message.payload)
         if flag == 2 # TerminateSession
@@ -334,9 +352,10 @@ module KrikriAwsSsm::Testing
     # --- outbound ---------------------------------------------------------
 
     private def send_handshake_request : Nil
+      properties = @options.session_properties || "{}"
       actions = [
         Handshake::RequestedClientAction.new(ActionType::SESSION_TYPE,
-          JSON.parse(%({"SessionType":#{@options.session_type.to_json},"Properties":{}}))),
+          JSON.parse(%({"SessionType":#{@options.session_type.to_json},"Properties":#{properties}}))),
       ]
       if key = @options.kms_key_id
         actions << Handshake::RequestedClientAction.new(ActionType::KMS_ENCRYPTION,
@@ -345,6 +364,61 @@ module KrikriAwsSsm::Testing
       request = Handshake::HandshakeRequestPayload.new(@options.agent_version, actions)
       send_stream_message(MessageType::OUTPUT_STREAM_DATA,
         PayloadType::HandshakeRequest.value, request.to_json.to_slice)
+    end
+
+    # HandshakeComplete, then whatever this session type serves: a pty shell,
+    # or - for a port session - the smux server the agent runs.
+    private def begin_session : Nil
+      send_handshake_complete
+      start_shell
+      start_port_forwarding
+    end
+
+    # A `Flag` payload (type 10) is a big-endian uint32. The agent sends
+    # `ConnectToPortError` when it cannot dial the destination port.
+    private def send_flag(flag : UInt32) : Nil
+      payload = Bytes.new(4)
+      IO::ByteFormat::BigEndian.encode(flag, payload)
+      send_output(payload, PayloadType::Flag)
+    end
+
+    # Port sessions carry smux frames after the handshake. The real agent pumps
+    # the data channel into an smux server that accepts a stream per forwarded
+    # connection and dials the destination port
+    # (`agent/session/plugins/port/port_mux.go`); this fake accepts each stream
+    # and echoes it, or reports the failed dial a refused port produces.
+    private def start_port_forwarding : Nil
+      return if @forwarding_started || @options.session_type != SessionType::PORT
+      @forwarding_started = true
+      transport = KrikriAwsSsm::Smux::QueueTransport.new(
+        ->(bytes : Bytes) { send_output(bytes, PayloadType::Output) })
+      @port_transport = transport
+      mux = KrikriAwsSsm::Smux::Mux.new(transport, role: KrikriAwsSsm::Smux::Role::Server)
+      @port_mux = mux
+      spawn serve_port_forwarding(mux)
+    end
+
+    private def serve_port_forwarding(mux : KrikriAwsSsm::Smux::Mux) : Nil
+      accepted = 0
+      while stream = mux.accept_stream
+        accepted += 1
+        spawn serve_port_stream(stream, accepted)
+      end
+    end
+
+    private def serve_port_stream(stream : KrikriAwsSsm::Smux::Stream, index : Int32) : Nil
+      if @options.refused_streams.includes?(index)
+        send_flag(PayloadTypeFlag::CONNECT_TO_PORT_ERROR)
+        stream.close
+        return
+      end
+      buffer = Bytes.new(4096)
+      while (count = stream.read(buffer)) > 0
+        stream.write(buffer[0, count])
+      end
+      stream.close
+    rescue IO::Error
+      # The client closed the stream, or the session went away mid-echo.
     end
 
     private def send_handshake_complete : Nil

@@ -44,6 +44,17 @@ module KrikriAwsSsm
     ACK = SYN | FIN
   end
 
+  # Values of a `Flag` payload (payload type 10): a big-endian uint32, pinned
+  # from `PayloadTypeFlag` in the plugin's `src/message/clientmessage.go` and
+  # the agent's `agent/session/contracts/model.go`. Only port sessions use
+  # them: `ConnectToPortError` means the agent could not dial the destination
+  # port.
+  module PayloadTypeFlag
+    DISCONNECT_TO_PORT    = 1_u32
+    TERMINATE_SESSION     = 2_u32
+    CONNECT_TO_PORT_ERROR = 3_u32
+  end
+
   module ActionType
     KMS_ENCRYPTION = "KMSEncryption"
     SESSION_TYPE   = "SessionType"

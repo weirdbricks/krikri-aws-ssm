@@ -111,6 +111,12 @@ send window above and never by blocking this reader.
 | 11 | StdErr | yes |
 | 12 | ExitCode | yes |
 
+A `Flag` payload is a big-endian uint32 of a terminal control value, pinned
+from the plugin's `PayloadTypeFlag` and the agent's contracts:
+`DisconnectToPort` = 1, `TerminateSession` = 2, `ConnectToPortError` = 3. Only a
+port session receives them; `Session#on_flag` hands them to a caller that wants
+them (see `docs/port-forwarding.md`).
+
 ## Reliability
 
 - One outbound sequence counter shared by input data, terminal size, handshake
@@ -332,6 +338,15 @@ asserts the open message carries the new token.
    outbound (agent mirrors).
 6. Failure to negotiate must never downgrade to plaintext.
 
+## Port forwarding (smux)
+
+A port-forwarding session is this data-channel session plus a smux frame layer
+over the same payload types: `output_stream_data` bytes are smux frames and
+`input_stream_data` carries them back. The session type, the
+`AWS-StartPortForwardingSession` document, the smux version-1 frame layout,
+flow control, stream ids, refusal and the hostile-peer rules live in
+`docs/port-forwarding.md`.
+
 ## Pin list status
 
 Pinned by the protocol and session specs:
@@ -362,3 +377,18 @@ Pinned by the KMS and encryption specs:
   implementation (Python `cryptography`, not Crystal's OpenSSL binding).
 - Failure of `GenerateDataKey` (for example `AccessDeniedException`) fails the
   handshake with the action marked `Failed`; it never downgrades to plaintext.
+
+Pinned by the smux and port-forwarding specs (see `docs/port-forwarding.md`):
+
+- The version-1 frame layout with hand-written bytes (header, little-endian
+  length and stream id, every command) and the refusals for a wrong version,
+  an unknown command including the version-2 `cmdUPD`, a control frame carrying
+  a payload, a NOP with a stream id, stream 0, an oversized length refused from
+  the header alone, and a stream cut inside a header or a payload.
+- Stream ids per role (client from 3, server from 2), the shared 4 MiB receive
+  budget, keepalive NOPs and their timeout, duplicate-SYN and
+  unknown-stream-payload handling, and the failed-dial attribution.
+- `StartSession` for `AWS-StartPortForwardingSession` with only `portNumber`
+  and `localPortNumber`, the `Port` session type requirement, and the
+  client-version gates (1.1.70 for multiplexing, 1.2.331.0 / 3.1.1511.0 for
+  keepalive).

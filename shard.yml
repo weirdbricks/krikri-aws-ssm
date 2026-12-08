@@ -1,5 +1,5 @@
 name: krikri-aws-ssm
-version: 1.1.0
+version: 1.2.0
 
 repository: weirdbricks/krikri-aws-ssm
 homepage: https://github.com/weirdbricks/krikri-aws-ssm
@@ -7,8 +7,8 @@ homepage: https://github.com/weirdbricks/krikri-aws-ssm
 description: |
   Native AWS Systems Manager (SSM) Session Manager client in pure Crystal:
   StartSession/ResumeSession/TerminateSession, the Session Manager data-channel
-  wire protocol, KMS session encryption, and the standard AWS credential chain.
-  No AWS CLI, no session-manager-plugin.
+  wire protocol, KMS session encryption, port forwarding over smux, and the
+  standard AWS credential chain. No AWS CLI, no session-manager-plugin.
 
 authors:
   - Krikri Contributors
