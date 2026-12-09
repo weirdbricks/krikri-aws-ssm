@@ -46,7 +46,12 @@ module LiveSpecData
     settings
   end
 
-  SETUP = "stty -echo -onlcr 2>/dev/null; PS1=''; export TERM=dumb; unset PROMPT_COMMAND\r"
+  # Every line these tests write is a line typed at an interactive shell, so the
+  # target's bash would keep the whole run in `~/.bash_history`; `HISTFILE` is
+  # sent first, and as an assignment rather than `set +o history`, because a
+  # session's shell is not always bash. See weirdbricks/openrsync-crystal-ssm
+  # issue #1 for the measurement.
+  SETUP = "HISTFILE=/dev/null; stty -echo -onlcr 2>/dev/null; PS1=''; export TERM=dumb; unset PROMPT_COMMAND\r"
 
   def self.run(session : KrikriAwsSsm::Session, command : String,
                timeout : Time::Span = 60.seconds) : String
@@ -149,6 +154,13 @@ module LiveSpecData
 end
 
 describe "live SSM" do
+  # Hermetic, and the reason it exists: these tests type every line at an
+  # interactive shell on a real target, so the history file has to be sent away
+  # in the bootstrap line itself, before anything else.
+  it "sends the target's shell history away before it types anything" do
+    assert LiveSpecData::SETUP.starts_with?("HISTFILE=/dev/null; "),
+      "the live bootstrap would be recorded in the target's ~/.bash_history: #{LiveSpecData::SETUP}"
+  end
   it "runs a command and reports stdout, stderr and the exit code" do
     skip "set KRIKRI_SSM_LIVE=1 and SSM_TARGET" unless LiveSpecData.enabled?
     session = KrikriAwsSsm::Session.open(LiveSpecData.settings)

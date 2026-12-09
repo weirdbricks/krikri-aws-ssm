@@ -12,7 +12,9 @@ require "../spec_helper"
 private module DetachedJobData
   DIR = "/tmp/krikri-detached-job"
 
-  SETUP = "stty -echo -onlcr 2>/dev/null; PS1=''; export TERM=dumb; unset PROMPT_COMMAND\r"
+  # `HISTFILE` first, for the reason in `live_spec.cr`: these lines are typed at
+  # an interactive shell and would otherwise be recorded on the target.
+  SETUP = "HISTFILE=/dev/null; stty -echo -onlcr 2>/dev/null; PS1=''; export TERM=dumb; unset PROMPT_COMMAND\r"
 
   def self.enabled? : Bool
     ENV["KRIKRI_SSM_LIVE"]? == "1" && !ENV["SSM_TARGET"]?.to_s.empty?
@@ -65,6 +67,14 @@ private module DetachedJobData
 end
 
 describe "SSM detached jobs" do
+  # Hermetic: the bootstrap these tests type at an interactive shell has to send
+  # the history file away before anything else, or the target keeps the run in
+  # `~/.bash_history`.
+  it "sends the target's shell history away before it types anything" do
+    assert DetachedJobData::SETUP.starts_with?("HISTFILE=/dev/null; "),
+      "the live bootstrap would be recorded in the target's ~/.bash_history: #{DetachedJobData::SETUP}"
+  end
+
   # The property krikri's async: launch depends on: a job started in the
   # session's shell keeps running after that session is terminated, so a
   # polled task or a later async_status: can still find its result. Both
